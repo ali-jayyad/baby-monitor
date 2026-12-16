@@ -177,6 +177,7 @@ export interface MonitorController {
   motionLevel: number;
   motionHeatmap: MotionHeatmapGrid | null;
   activeSourceElement: HTMLVideoElement | null;
+  activeStream: MediaStream | null;
   liveOverlayRef: React.RefObject<LiveOverlayState | null>;
   frameWidth: number;
   frameHeight: number;
@@ -219,7 +220,7 @@ export function useMonitorController(): MonitorController {
   const [detectionFps, setDetectionFps] = useState(0);
   const [inferenceMs, setInferenceMs] = useState<number | null>(null);
   const [motionLevel, setMotionLevel] = useState(0);
-  const [motionHeatmap, setMotionHeatmap] = useState<MotionHeatmapGrid | null>(null);
+  const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
   const [frameWidth, setFrameWidth] = useState(0);
   const [frameHeight, setFrameHeight] = useState(0);
   const [rawDetections, setRawDetections] = useState<RawDetectionBox[]>([]);
@@ -253,11 +254,18 @@ export function useMonitorController(): MonitorController {
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const detectorRef = useRef<Yolo26Detector | null>(null);
   const motionSamplerRef = useRef<CanvasMotionSampler>(new CanvasMotionSampler());
-  const latestMotionRef = useRef<{ level: number; heatmap: MotionHeatmapGrid | null }>({
+  const latestMotionRef = useRef<{
+    level: number;
+    heatmap: MotionHeatmapGrid | null;
+    hasHeat: boolean;
+  }>({
     level: 0,
     heatmap: null,
+    hasHeat: false,
   });
   const liveOverlayRef = useRef<LiveOverlayState | null>(null);
+  const overlayVersionRef = useRef(0);
+  const lastSentHadHeatRef = useRef(false);
 
   const runningRef = useRef(false);
   const sourceKindRef = useRef<'camera' | 'none'>('none');
@@ -321,10 +329,15 @@ export function useMonitorController(): MonitorController {
       // ignore storage quota error
     }
     if (liveOverlayRef.current) {
+      overlayVersionRef.current += 1;
       liveOverlayRef.current = {
         ...liveOverlayRef.current,
         detections: filterDetections(latestRawRef.current.boxes, settings),
-        motionHeatmap: settings.motionHeatmapEnabled ? latestMotionRef.current.heatmap : null,
+        motionHeatmap:
+          settings.motionHeatmapEnabled && latestMotionRef.current.hasHeat
+            ? latestMotionRef.current.heatmap
+            : null,
+        version: overlayVersionRef.current,
       };
     }
   }, [settings]);
@@ -1218,6 +1231,7 @@ export function useMonitorController(): MonitorController {
       liveOverlayRef.current = null;
 
       setCameraRunning(false);
+      setActiveStream(null);
       setSourceKind('none');
       setTorchSupported(false);
       setTorchOn(false);
@@ -1228,9 +1242,9 @@ export function useMonitorController(): MonitorController {
       setDetectionFps(0);
       setInferenceMs(null);
       setMotionLevel(0);
-      setMotionHeatmap(null);
       motionSamplerRef.current.reset();
-      latestMotionRef.current = { level: 0, heatmap: null };
+      latestMotionRef.current = { level: 0, heatmap: null, hasHeat: false };
+      lastSentHadHeatRef.current = false;
       setFrameWidth(0);
       setFrameHeight(0);
       setRawDetections([]);
@@ -1308,6 +1322,16 @@ export function useMonitorController(): MonitorController {
 
       if (!shouldSendMeta) return;
 
+      const hasHeat = Boolean(mHeatmap && latestMotionRef.current.hasHeat);
+      let outgoingHeatmap: MotionHeatmapGrid | null = null;
+      if (hasHeat) {
+        outgoingHeatmap = mHeatmap;
+        lastSentHadHeatRef.current = true;
+      } else if (lastSentHadHeatRef.current) {
+        outgoingHeatmap = null;
+        lastSentHadHeatRef.current = false;
+      }
+
       const meta: FrameMetadata = {
         frameTimestamp: Date.now(),
         detectionTimestamp,
@@ -1321,7 +1345,7 @@ export function useMonitorController(): MonitorController {
         detections: filtered,
         motionLevel: mLevel,
         soundLevel: latestSoundRef.current,
-        motionHeatmap: mHeatmap,
+        motionHeatmap: outgoingHeatmap,
       };
 
       lastMetaSendTimeRef.current = now;
@@ -1343,6 +1367,28 @@ export function useMonitorController(): MonitorController {
   const startPipelineLoop = useCallback(() => {
     const myGen = generationRef.current;
     let exactInferenceBusy = false;
+    let lastVideoTime = -1;
+    let lastAudioSampleMs = 0;
+    let cachedDetTimestamp = -1;
+    let cachedDetSettings: MonitorSettings | null = null;
+    let cachedFiltered: FilteredDetectionBox[] = [];
+
+    const getCachedFiltered = (
+      boxes: RawDetectionBox[],
+      detTimestamp: number,
+      curSettings: MonitorSettings,
+    ): FilteredDetectionBox[] => {
+      if (
+        cachedDetTimestamp === detTimestamp &&
+        cachedDetSettings === curSettings
+      ) {
+        return cachedFiltered;
+      }
+      cachedDetTimestamp = detTimestamp;
+      cachedDetSettings = curSettings;
+      cachedFiltered = filterDetections(boxes, curSettings);
+      return cachedFiltered;
+    };
 
     const recordDetectionTimestamp = (dNow: number): number => {
       const tsArr = detectionTimestampsRef.current;
@@ -1376,9 +1422,8 @@ export function useMonitorController(): MonitorController {
       setVideoFps(currentVideoFps);
       setDetectionFps(dFps);
       setInferenceMs(infMs);
-      setRawDetections(boxes);
+      setRawDetections((prev) => (boxes.length === 0 && prev.length === 0 ? prev : boxes));
       setMotionLevel(latestMotionRef.current.level);
-      setMotionHeatmap(latestMotionRef.current.heatmap);
       setSoundLevel(latestSoundRef.current);
     };
 
@@ -1398,44 +1443,68 @@ export function useMonitorController(): MonitorController {
 
       if (source && width > 0 && height > 0) {
         const nowMs = performance.now();
-        const frameTs = frameTimestampsRef.current;
-        while (frameTs.length > 0 && nowMs - frameTs[0] > 1000) {
-          frameTs.shift();
+        const isNewVideoFrame = source.currentTime !== lastVideoTime;
+        if (isNewVideoFrame) {
+          lastVideoTime = source.currentTime;
+          const frameTs = frameTimestampsRef.current;
+          while (frameTs.length > 0 && nowMs - frameTs[0] > 1000) {
+            frameTs.shift();
+          }
+          frameTs.push(nowMs);
         }
-        frameTs.push(nowMs);
-        const currentVideoFps = frameTs.length;
+        const currentVideoFps = frameTimestampsRef.current.length;
 
         const curSettings = settingsRef.current;
         const detector = detectorRef.current;
 
-        if (curSettings.audioEnabled && analyserRef.current && audioSamplesRef.current) {
-          analyserRef.current.getByteTimeDomainData(audioSamplesRef.current);
-          latestSoundRef.current = computeAudioLevelPercent(audioSamplesRef.current);
-        } else {
-          latestSoundRef.current = 0;
+        if (nowMs - lastAudioSampleMs >= 60) {
+          lastAudioSampleMs = nowMs;
+          if (curSettings.audioEnabled && analyserRef.current && audioSamplesRef.current) {
+            analyserRef.current.getByteTimeDomainData(audioSamplesRef.current);
+            latestSoundRef.current = computeAudioLevelPercent(audioSamplesRef.current);
+          } else {
+            latestSoundRef.current = 0;
+          }
         }
 
+        let overlayChanged = false;
         if (curSettings.motionHeatmapEnabled) {
-          const motionRes = motionSamplerRef.current.sample(
-            source,
-            curSettings.motionSensitivity,
-          );
-          latestMotionRef.current = {
-            level: motionRes.motionLevel,
-            heatmap: motionRes.heatmap,
-          };
+          if (isNewVideoFrame) {
+            const motionRes = motionSamplerRef.current.sample(
+              source,
+              curSettings.motionSensitivity,
+            );
+            const hadHeat = latestMotionRef.current.hasHeat;
+            const nowHasHeat = Boolean(motionRes.hasHeat);
+            latestMotionRef.current = {
+              level: motionRes.motionLevel,
+              heatmap: motionRes.heatmap,
+              hasHeat: nowHasHeat,
+            };
+            if (hadHeat || nowHasHeat) {
+              overlayChanged = true;
+            }
+          }
         } else if (latestMotionRef.current.heatmap !== null) {
           motionSamplerRef.current.reset();
-          latestMotionRef.current = { level: 0, heatmap: null };
+          latestMotionRef.current = { level: 0, heatmap: null, hasHeat: false };
+          overlayChanged = true;
         }
 
         if (!curSettings.detectionEnabled) {
-          liveOverlayRef.current = {
-            detections: [],
-            motionHeatmap: curSettings.motionHeatmapEnabled ? latestMotionRef.current.heatmap : null,
-            width,
-            height,
-          };
+          if (overlayChanged || !liveOverlayRef.current || liveOverlayRef.current.detections.length > 0) {
+            overlayVersionRef.current += 1;
+            liveOverlayRef.current = {
+              detections: [],
+              motionHeatmap:
+                curSettings.motionHeatmapEnabled && latestMotionRef.current.hasHeat
+                  ? latestMotionRef.current.heatmap
+                  : null,
+              width,
+              height,
+              version: overlayVersionRef.current,
+            };
+          }
           syncHudIfDue(nowMs, width, height, currentVideoFps, 0, null, []);
           broadcastFrame(
             source,
@@ -1450,7 +1519,7 @@ export function useMonitorController(): MonitorController {
             latestMotionRef.current.heatmap,
           );
         } else if (curSettings.overlayMode === 'exact') {
-          if (detector?.isReady && !exactInferenceBusy && !detector.isBusy) {
+          if (isNewVideoFrame && detector?.isReady && !exactInferenceBusy && !detector.isBusy) {
             exactInferenceBusy = true;
             lastInferenceStartRef.current = nowMs;
             try {
@@ -1458,20 +1527,24 @@ export function useMonitorController(): MonitorController {
               if (!runningRef.current || generationRef.current !== myGen) return;
               const dNow = performance.now();
               const dFps = recordDetectionTimestamp(dNow);
+              const detTs = Date.now();
               latestRawRef.current = {
                 boxes: res.boxes,
-                timestamp: Date.now(),
+                timestamp: detTs,
                 generation: myGen,
                 inferenceMs: res.inferenceMs,
               };
-              const filtered = filterDetections(res.boxes, settingsRef.current);
+              const filtered = getCachedFiltered(res.boxes, detTs, settingsRef.current);
+              overlayVersionRef.current += 1;
               liveOverlayRef.current = {
                 detections: filtered,
-                motionHeatmap: settingsRef.current.motionHeatmapEnabled
-                  ? latestMotionRef.current.heatmap
-                  : null,
+                motionHeatmap:
+                  settingsRef.current.motionHeatmapEnabled && latestMotionRef.current.hasHeat
+                    ? latestMotionRef.current.heatmap
+                    : null,
                 width,
                 height,
+                version: overlayVersionRef.current,
               };
               setAccelerator(res.accelerator);
               syncHudIfDue(
@@ -1488,7 +1561,7 @@ export function useMonitorController(): MonitorController {
                 width,
                 height,
                 filtered,
-                latestRawRef.current.timestamp,
+                detTs,
                 res.inferenceMs,
                 currentVideoFps,
                 dFps,
@@ -1502,14 +1575,19 @@ export function useMonitorController(): MonitorController {
               exactInferenceBusy = false;
             }
           } else if (!detector?.isReady) {
-            liveOverlayRef.current = {
-              detections: [],
-              motionHeatmap: curSettings.motionHeatmapEnabled
-                ? latestMotionRef.current.heatmap
-                : null,
-              width,
-              height,
-            };
+            if (overlayChanged || !liveOverlayRef.current) {
+              overlayVersionRef.current += 1;
+              liveOverlayRef.current = {
+                detections: [],
+                motionHeatmap:
+                  curSettings.motionHeatmapEnabled && latestMotionRef.current.hasHeat
+                    ? latestMotionRef.current.heatmap
+                    : null,
+                width,
+                height,
+                version: overlayVersionRef.current,
+              };
+            }
             syncHudIfDue(nowMs, width, height, currentVideoFps, 0, null, []);
             broadcastFrame(
               source,
@@ -1523,6 +1601,20 @@ export function useMonitorController(): MonitorController {
               latestMotionRef.current.level,
               latestMotionRef.current.heatmap,
             );
+          } else if (overlayChanged) {
+            const latest = latestRawRef.current;
+            const filtered = getCachedFiltered(latest.boxes, latest.timestamp, curSettings);
+            overlayVersionRef.current += 1;
+            liveOverlayRef.current = {
+              detections: filtered,
+              motionHeatmap:
+                curSettings.motionHeatmapEnabled && latestMotionRef.current.hasHeat
+                  ? latestMotionRef.current.heatmap
+                  : null,
+              width,
+              height,
+              version: overlayVersionRef.current,
+            };
           }
         } else {
           // Smooth mode: motion-gated adaptive YOLO scheduling (reduces thermal load when baby is still)
@@ -1532,6 +1624,7 @@ export function useMonitorController(): MonitorController {
           const minIntervalMs = isCalm && hasInitialDet ? CALM_INFERENCE_INTERVAL_MS : 0;
 
           if (
+            isNewVideoFrame &&
             detector?.isReady &&
             !detector.isBusy &&
             nowMs - lastInferenceStartRef.current >= minIntervalMs
@@ -1543,21 +1636,25 @@ export function useMonitorController(): MonitorController {
                 if (!runningRef.current || generationRef.current !== myGen) return;
                 const dNow = performance.now();
                 const dFps = recordDetectionTimestamp(dNow);
+                const detTs = Date.now();
                 latestRawRef.current = {
                   boxes: res.boxes,
-                  timestamp: Date.now(),
+                  timestamp: detTs,
                   generation: myGen,
                   inferenceMs: res.inferenceMs,
                 };
                 setAccelerator(res.accelerator);
-                const latestFiltered = filterDetections(res.boxes, settingsRef.current);
+                const latestFiltered = getCachedFiltered(res.boxes, detTs, settingsRef.current);
+                overlayVersionRef.current += 1;
                 liveOverlayRef.current = {
                   detections: latestFiltered,
-                  motionHeatmap: settingsRef.current.motionHeatmapEnabled
-                    ? latestMotionRef.current.heatmap
-                    : null,
+                  motionHeatmap:
+                    settingsRef.current.motionHeatmapEnabled && latestMotionRef.current.hasHeat
+                      ? latestMotionRef.current.heatmap
+                      : null,
                   width,
                   height,
+                  version: overlayVersionRef.current,
                 };
                 syncHudIfDue(
                   dNow,
@@ -1580,16 +1677,24 @@ export function useMonitorController(): MonitorController {
           const isFresh =
             latest.generation === myGen && Date.now() - latest.timestamp <= 2000;
           const boxesForFrame = isFresh ? latest.boxes : [];
-          const filtered = filterDetections(boxesForFrame, curSettings);
+          const filtered = isFresh
+            ? getCachedFiltered(boxesForFrame, latest.timestamp, curSettings)
+            : [];
 
-          liveOverlayRef.current = {
-            detections: filtered,
-            motionHeatmap: curSettings.motionHeatmapEnabled
-              ? latestMotionRef.current.heatmap
-              : null,
-            width,
-            height,
-          };
+          const prevHadDet = (liveOverlayRef.current?.detections.length ?? 0) > 0;
+          if (overlayChanged || !liveOverlayRef.current || (!isFresh && prevHadDet)) {
+            overlayVersionRef.current += 1;
+            liveOverlayRef.current = {
+              detections: filtered,
+              motionHeatmap:
+                curSettings.motionHeatmapEnabled && latestMotionRef.current.hasHeat
+                  ? latestMotionRef.current.heatmap
+                  : null,
+              width,
+              height,
+              version: overlayVersionRef.current,
+            };
+          }
 
           syncHudIfDue(
             nowMs,
@@ -1637,6 +1742,7 @@ export function useMonitorController(): MonitorController {
       for (const track of streamRef.current.getTracks()) track.stop();
       streamRef.current = null;
     }
+    setActiveStream(null);
     videoTrackRef.current = null;
     audioTrackRef.current = null;
     cleanupAudioAnalyser();
@@ -1647,7 +1753,9 @@ export function useMonitorController(): MonitorController {
     // Prime talkback audio output element inside the Start Monitor user gesture for Android Chrome & iOS Safari
     unlockTalkAudioElement();
 
-    void ensureModelLoaded();
+    if (settingsRef.current.detectionEnabled) {
+      void ensureModelLoaded();
+    }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setCameraError(
@@ -1733,6 +1841,7 @@ export function useMonitorController(): MonitorController {
     }
 
     streamRef.current = stream;
+    setActiveStream(stream);
     videoTrackRef.current = track;
     audioTrackRef.current = audioTrack;
     setAudioSupported(Boolean(audioTrack));
@@ -1855,14 +1964,25 @@ export function useMonitorController(): MonitorController {
     [updateSettings],
   );
 
+  useEffect(() => {
+    if (cameraRunning && settings.detectionEnabled) {
+      void ensureModelLoaded();
+    }
+  }, [cameraRunning, settings.detectionEnabled, ensureModelLoaded]);
+
   const clearMotionHeatmap = useCallback(() => {
     motionSamplerRef.current.reset();
-    latestMotionRef.current = { level: 0, heatmap: null };
+    latestMotionRef.current = { level: 0, heatmap: null, hasHeat: false };
+    lastSentHadHeatRef.current = false;
     if (liveOverlayRef.current) {
-      liveOverlayRef.current = { ...liveOverlayRef.current, motionHeatmap: null };
+      overlayVersionRef.current += 1;
+      liveOverlayRef.current = {
+        ...liveOverlayRef.current,
+        motionHeatmap: null,
+        version: overlayVersionRef.current,
+      };
     }
     setMotionLevel(0);
-    setMotionHeatmap(null);
   }, []);
 
   const companionUrl = useMemo(() => {
@@ -1893,8 +2013,9 @@ export function useMonitorController(): MonitorController {
     detectionFps,
     inferenceMs,
     motionLevel,
-    motionHeatmap,
+    motionHeatmap: null,
     activeSourceElement,
+    activeStream,
     liveOverlayRef,
     frameWidth,
     frameHeight,

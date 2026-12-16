@@ -1,30 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
-    <linearGradient id="nest-bg" x1="256" y1="0" x2="256" y2="512" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1E6868" />
-      <stop offset="100%" stop-color="#289288" />
+    <linearGradient id="sky-bg" x1="256" y1="0" x2="256" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#96D4FF" />
+      <stop offset="55%" stop-color="#69B7F0" />
+      <stop offset="100%" stop-color="#479BE2" />
     </linearGradient>
-    <linearGradient id="moon-warm" x1="210" y1="130" x2="310" y2="295" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFDF8" />
-      <stop offset="100%" stop-color="#FFE8C8" />
+    <linearGradient id="moon-warm" x1="205" y1="170" x2="310" y2="310" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFEBA1" />
+      <stop offset="100%" stop-color="#F7C768" />
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="116" fill="url(#nest-bg)" />
+  <rect width="512" height="512" rx="116" fill="url(#sky-bg)" />
   <path
-    d="M256 124C211 139 182 180 182 225C182 276 223 314 276 314C308 314 334 298 349 275C322 287 288 279 268 255C243 224 245 170 264 134C267 128 262 122 256 124Z"
+    d="M174 378H348C390 378 424 345 424 304C424 268 398 238 363 232C350 176 300 136 242 136C180 136 129 182 122 242C99 250 84 272 84 298C84 342 124 378 174 378Z"
+    fill="#FFFFFF"
+  />
+  <path
+    d="M242 174C207 183 182 214 182 250C182 290 214 322 256 322C285 322 310 307 324 284C298 296 266 289 249 267C228 240 231 198 248 179C251 175 247 172 242 174Z"
     fill="url(#moon-warm)"
   />
   <path
-    d="M306 186C300 180 290 181 285 188C280 181 270 180 264 186C258 192 258 202 265 210L285 230L305 210C312 202 312 192 306 186Z"
-    fill="#E2A453"
-  />
-  <path
-    d="M150 232C134 242 126 261 130 284C140 338 194 378 258 378C300 378 338 361 360 332C325 352 277 355 235 339C186 320 156 278 158 242C158 234 155 229 150 232Z"
-    fill="#FFFFFF"
-  />
-  <path
-    d="M362 232C367 229 370 234 370 242C372 280 340 318 288 331C267 336 246 335 226 329C256 325 289 314 316 294C344 274 358 250 362 232Z"
-    fill="#FFFFFF"
-    opacity="0.96"
+    d="M300 214C294 208 284 209 279 216C274 209 264 208 258 214C252 220 252 230 259 237L279 256L299 237C306 230 306 220 300 214Z"
+    fill="#FF9276"
   />
 </svg>

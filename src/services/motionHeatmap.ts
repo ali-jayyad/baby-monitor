@@ -6,6 +6,17 @@ export const MOTION_GRID_ROWS = 18;
 export interface MotionFrameResult {
   motionLevel: number; // 0..100
   heatmap: MotionHeatmapGrid;
+  hasHeat?: boolean;
+}
+
+const ZERO_BINS_CACHE = new Map<number, readonly number[]>();
+function getZeroBins(count: number): number[] {
+  let cached = ZERO_BINS_CACHE.get(count);
+  if (!cached) {
+    cached = Object.freeze(new Array<number>(count).fill(0));
+    ZERO_BINS_CACHE.set(count, cached);
+  }
+  return cached as number[];
 }
 
 /**
@@ -45,7 +56,8 @@ export class MotionHeatmapTracker {
     if (rgba.length < count * 4) {
       return {
         motionLevel: 0,
-        heatmap: { cols: this.cols, rows: this.rows, bins: new Array(count).fill(0) },
+        heatmap: { cols: this.cols, rows: this.rows, bins: getZeroBins(count) },
+        hasHeat: false,
       };
     }
 
@@ -67,14 +79,14 @@ export class MotionHeatmapTracker {
       this.currLuma = tmp;
       return {
         motionLevel: 0,
-        heatmap: { cols: this.cols, rows: this.rows, bins: new Array(count).fill(0) },
+        heatmap: { cols: this.cols, rows: this.rows, bins: getZeroBins(count) },
+        hasHeat: false,
       };
     }
 
     const prev = this.prevLuma;
     let activeSum = 0;
     let peakHeat = 0;
-    const bins = new Array<number>(count);
 
     for (let i = 0; i < count; i++) {
       const diff = Math.abs(curr[i] - prev[i]);
@@ -83,12 +95,22 @@ export class MotionHeatmapTracker {
       this.heat[i] = next < 0.015 ? 0 : next;
       activeSum += impulse;
       if (this.heat[i] > peakHeat) peakHeat = this.heat[i];
-      bins[i] = Math.round(this.heat[i] * 255);
     }
 
     // Ping-pong swap luma buffers with zero allocation
     this.prevLuma = curr;
     this.currLuma = prev;
+
+    const hasHeat = peakHeat >= 0.04;
+    let bins: number[];
+    if (!hasHeat && activeSum === 0) {
+      bins = getZeroBins(count);
+    } else {
+      bins = new Array<number>(count);
+      for (let i = 0; i < count; i++) {
+        bins[i] = Math.round(this.heat[i] * 255);
+      }
+    }
 
     // Combine average active area and peak movement so localized baby motion still reads clearly
     const avgImpulse = activeSum / count;
@@ -104,6 +126,7 @@ export class MotionHeatmapTracker {
         rows: this.rows,
         bins,
       },
+      hasHeat,
     };
   }
 }
