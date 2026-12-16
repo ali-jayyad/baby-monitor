@@ -31,6 +31,12 @@ interface CanvasPreviewProps {
   renderRevision?: number;
   fullViewport?: boolean;
   className?: string;
+  roiModeEnabled?: boolean;
+  roiPolygons?: readonly (readonly { x: number; y: number }[])[];
+  currentRoiPoints?: readonly { x: number; y: number }[];
+  onAddRoiPoint?: (pt: { x: number; y: number }) => void;
+  onResetRoi?: () => void;
+  onUndoRoiPoint?: () => void;
   'data-testid'?: string;
 }
 
@@ -133,6 +139,96 @@ function drawMotionHeatmapOverlay(
   ctx.restore();
 }
 
+export function drawRoiPolygonsOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  srcW: number,
+  srcH: number,
+  canvasW: number,
+  canvasH: number,
+  polygons: readonly (readonly { x: number; y: number }[])[],
+  currentPoints: readonly { x: number; y: number }[],
+): void {
+  if (srcW <= 0 || srcH <= 0 || canvasW <= 0 || canvasH <= 0) return;
+  const scale = Math.min(canvasW / srcW, canvasH / srcH);
+  const drawW = srcW * scale;
+  const drawH = srcH * scale;
+  const offsetX = (canvasW - drawW) / 2;
+  const offsetY = (canvasH - drawH) / 2;
+
+  ctx.save();
+  // Draw completed polygons
+  let idx = 0;
+  for (const poly of polygons) {
+    if (!poly || poly.length === 0) continue;
+    idx++;
+    ctx.beginPath();
+    for (let i = 0; i < poly.length; i++) {
+      const px = offsetX + poly[i].x * drawW;
+      const py = offsetY + poly[i].y * drawH;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    if (poly.length >= 3) {
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(73, 160, 232, 0.22)';
+      ctx.fill();
+    }
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#49A0E8';
+    ctx.stroke();
+
+    // Draw vertex dots
+    for (const pt of poly) {
+      const px = offsetX + pt.x * drawW;
+      const py = offsetY + pt.y * drawH;
+      ctx.beginPath();
+      ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#1B639E';
+      ctx.stroke();
+    }
+
+    if (poly.length > 0) {
+      const firstPx = offsetX + poly[0].x * drawW;
+      const firstPy = offsetY + poly[0].y * drawH;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText(`Zone ${idx}`, firstPx + 6, firstPy + 6);
+    }
+  }
+
+  // Draw currently drawing open polygon points
+  if (currentPoints && currentPoints.length > 0) {
+    ctx.beginPath();
+    for (let i = 0; i < currentPoints.length; i++) {
+      const px = offsetX + currentPoints[i].x * drawW;
+      const py = offsetY + currentPoints[i].y * drawH;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = '#F4B860';
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    for (const pt of currentPoints) {
+      const px = offsetX + pt.x * drawW;
+      const py = offsetY + pt.y * drawH;
+      ctx.beginPath();
+      ctx.arc(px, py, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFF1E6';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#C86E2D';
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
 export function drawOverlayOnCanvas(
   ctx: CanvasRenderingContext2D,
   srcW: number,
@@ -142,9 +238,10 @@ export function drawOverlayOnCanvas(
   detections: readonly FilteredDetectionBox[],
   showLabels: boolean,
   motionHeatmap?: MotionHeatmapGrid | null,
+  roiPolygons?: readonly (readonly { x: number; y: number }[])[],
+  currentRoiPoints?: readonly { x: number; y: number }[],
 ): void {
   if (srcW <= 0 || srcH <= 0 || canvasW <= 0 || canvasH <= 0) return;
-
   const scale = Math.min(canvasW / srcW, canvasH / srcH);
   const drawW = srcW * scale;
   const drawH = srcH * scale;
@@ -155,37 +252,55 @@ export function drawOverlayOnCanvas(
     drawMotionHeatmapOverlay(ctx, motionHeatmap, offsetX, offsetY, drawW, drawH);
   }
 
-  if (!detections.length) return;
+  if (
+    (roiPolygons && roiPolygons.length > 0) ||
+    (currentRoiPoints && currentRoiPoints.length > 0)
+  ) {
+    drawRoiPolygonsOnCanvas(
+      ctx,
+      srcW,
+      srcH,
+      canvasW,
+      canvasH,
+      roiPolygons || [],
+      currentRoiPoints || [],
+    );
+  }
 
-  ctx.lineWidth = Math.max(2, Math.round(Math.min(canvasW, canvasH) / 240));
-  ctx.font = '600 12px "Plus Jakarta Sans", -apple-system, sans-serif';
-  ctx.textBaseline = 'top';
+  for (const det of detections) {
+    const boxX = offsetX + det.x1 * scale;
+    const boxY = offsetY + det.y1 * scale;
+    const boxW = (det.x2 - det.x1) * scale;
+    const boxH = (det.y2 - det.y1) * scale;
 
-  for (const box of detections) {
-    const palette = GROUP_COLORS[box.group] || GROUP_COLORS.person;
-    const bx = offsetX + box.x1 * scale;
-    const by = offsetY + box.y1 * scale;
-    const bw = Math.max(2, (box.x2 - box.x1) * scale);
-    const bh = Math.max(2, (box.y2 - box.y1) * scale);
+    const style = GROUP_COLORS[det.group] || {
+      stroke: '#49A0E8',
+      fill: 'rgba(27, 99, 158, 0.94)',
+      text: '#FFFFFF',
+    };
 
-    ctx.strokeStyle = palette.stroke;
-    ctx.strokeRect(bx, by, bw, bh);
+    ctx.save();
+    ctx.strokeStyle = style.stroke;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
 
     if (showLabels) {
-      const pct = Math.round(box.confidence * 100);
-      const labelText = `${box.label} ${pct}%`;
-      const metrics = ctx.measureText(labelText);
-      const padX = 6;
-      const boxH = 20;
-      const boxW = metrics.width + padX * 2;
-      const labelX = Math.max(offsetX, Math.min(bx, offsetX + drawW - boxW));
-      const labelY = by - boxH >= offsetY ? by - boxH : by + 2;
+      const label = `${det.label} ${Math.round(det.confidence * 100)}%`;
+      ctx.font = '600 12px "Plus Jakarta Sans", sans-serif';
+      const textMetrics = ctx.measureText(label);
+      const padding = 4;
+      const textH = 14;
+      const labelW = textMetrics.width + padding * 2;
+      const labelH = textH + padding * 2;
+      const labelY = Math.max(0, boxY - labelH);
 
-      ctx.fillStyle = palette.fill;
-      ctx.fillRect(labelX, labelY, boxW, boxH);
-      ctx.fillStyle = palette.text;
-      ctx.fillText(labelText, labelX + padX, labelY + 3);
+      ctx.fillStyle = style.fill;
+      ctx.fillRect(boxX, labelY, labelW, labelH);
+
+      ctx.fillStyle = style.text;
+      ctx.fillText(label, boxX + padding, labelY + textH);
     }
+    ctx.restore();
   }
 }
 
@@ -199,6 +314,8 @@ export function drawDetectionsOnCanvas(
   detections: readonly FilteredDetectionBox[],
   showLabels: boolean,
   motionHeatmap?: MotionHeatmapGrid | null,
+  roiPolygons?: readonly (readonly { x: number; y: number }[])[],
+  currentRoiPoints?: readonly { x: number; y: number }[],
 ): void {
   if (!source || srcW <= 0 || srcH <= 0) {
     ctx.fillStyle = '#EEF5FD';
@@ -227,6 +344,8 @@ export function drawDetectionsOnCanvas(
     detections,
     showLabels,
     motionHeatmap,
+    roiPolygons,
+    currentRoiPoints,
   );
 }
 
@@ -264,6 +383,12 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
   renderRevision = 0,
   fullViewport = false,
   className = '',
+  roiModeEnabled = false,
+  roiPolygons = [],
+  currentRoiPoints = [],
+  onAddRoiPoint,
+  onResetRoi,
+  onUndoRoiPoint,
   'data-testid': testId,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -285,6 +410,8 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
     motionHeatmap,
     showLabels,
     paused,
+    roiPolygons,
+    currentRoiPoints,
   });
   latestPropsRef.current = {
     sourceWidth,
@@ -293,6 +420,8 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
     motionHeatmap,
     showLabels,
     paused,
+    roiPolygons,
+    currentRoiPoints,
   };
 
   useEffect(() => {
@@ -405,8 +534,22 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
 
     const srcW = videoDims.w || sourceWidth;
     const srcH = videoDims.h || sourceHeight;
-    if (srcW > 0 && srcH > 0 && (detections.length > 0 || motionHeatmap)) {
-      drawOverlayOnCanvas(ctx, srcW, srcH, cssW, cssH, detections, showLabels, motionHeatmap);
+    const hasRoi =
+      (roiPolygons && roiPolygons.length > 0) ||
+      (currentRoiPoints && currentRoiPoints.length > 0);
+    if (srcW > 0 && srcH > 0 && (detections.length > 0 || motionHeatmap || hasRoi)) {
+      drawOverlayOnCanvas(
+        ctx,
+        srcW,
+        srcH,
+        cssW,
+        cssH,
+        detections,
+        showLabels,
+        motionHeatmap,
+        roiPolygons,
+        currentRoiPoints,
+      );
     }
     ctx.restore();
   }, [
@@ -419,6 +562,8 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
     detections,
     motionHeatmap,
     showLabels,
+    roiPolygons,
+    currentRoiPoints,
     renderRevision,
     sizeTick,
     fullViewport,
@@ -438,6 +583,8 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
     let lastHadOverlay = true;
     let lastW = 0;
     let lastH = 0;
+    let lastRoiPolyCount = -1;
+    let lastRoiPtCount = -1;
 
     const drawOverlayIfDirty = () => {
       if (cancelled) return;
@@ -446,15 +593,32 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
       const live = liveOverlayRef.current;
       const fallback = latestPropsRef.current;
       const version = live?.version ?? 0;
+      const roiPolyCount = fallback.roiPolygons?.length ?? 0;
+      const roiPtCount = fallback.currentRoiPoints?.length ?? 0;
+      const roiChanged = roiPolyCount !== lastRoiPolyCount || roiPtCount !== lastRoiPtCount;
 
-      if (resized || version !== lastDrawnVersion || cssW !== lastW || cssH !== lastH) {
+      if (
+        resized ||
+        version !== lastDrawnVersion ||
+        cssW !== lastW ||
+        cssH !== lastH ||
+        roiChanged
+      ) {
         lastDrawnVersion = version;
         lastW = cssW;
         lastH = cssH;
+        lastRoiPolyCount = roiPolyCount;
+        lastRoiPtCount = roiPtCount;
 
         const dets = live ? live.detections : fallback.detections;
         const heat = live ? live.motionHeatmap : fallback.motionHeatmap;
-        const hasOverlay = dets.length > 0 || Boolean(heat);
+        const polys = fallback.roiPolygons;
+        const curPts = fallback.currentRoiPoints;
+        const hasOverlay =
+          dets.length > 0 ||
+          Boolean(heat) ||
+          (polys && polys.length > 0) ||
+          (curPts && curPts.length > 0);
 
         if (hasOverlay || lastHadOverlay || resized) {
           lastHadOverlay = hasOverlay;
@@ -464,7 +628,18 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
           const srcW = videoDims.w || live?.width || fallback.sourceWidth;
           const srcH = videoDims.h || live?.height || fallback.sourceHeight;
           if (hasOverlay && srcW > 0 && srcH > 0) {
-            drawOverlayOnCanvas(ctx, srcW, srcH, cssW, cssH, dets, fallback.showLabels, heat);
+            drawOverlayOnCanvas(
+              ctx,
+              srcW,
+              srcH,
+              cssW,
+              cssH,
+              dets,
+              fallback.showLabels,
+              heat,
+              polys,
+              curPts,
+            );
           }
           ctx.restore();
         }
@@ -520,6 +695,8 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
             live ? live.detections : fallback.detections,
             fallback.showLabels,
             live ? live.motionHeatmap : fallback.motionHeatmap,
+            fallback.roiPolygons,
+            fallback.currentRoiPoints,
           );
           ctx.restore();
         }
@@ -561,6 +738,8 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
       detections,
       showLabels,
       motionHeatmap,
+      roiPolygons,
+      currentRoiPoints,
     );
     ctx.restore();
   }, [
@@ -571,6 +750,8 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
     detections,
     motionHeatmap,
     showLabels,
+    roiPolygons,
+    currentRoiPoints,
     renderRevision,
     sizeTick,
     fullViewport,
@@ -600,6 +781,8 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
           latestPropsRef.current.detections,
           latestPropsRef.current.showLabels,
           latestPropsRef.current.motionHeatmap,
+          latestPropsRef.current.roiPolygons,
+          latestPropsRef.current.currentRoiPoints,
         );
       } else if (sourceElement && sourceWidth > 0 && sourceHeight > 0) {
         outCanvas = canvas;
@@ -647,10 +830,49 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
   const zoomClass =
     zoom >= 2 ? 'scale-[2]' : zoom >= 1.5 ? 'scale-150' : 'scale-100';
 
+  const handleContainerClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!roiModeEnabled || !onAddRoiPoint) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const clickX = e.clientX - rect.left;
+    const clickY = e.clientY - rect.top;
+    const canvasW = rect.width;
+    const canvasH = rect.height;
+
+    const srcW = videoDims.w || sourceWidth || 640;
+    const srcH = videoDims.h || sourceHeight || 480;
+    const scale = Math.min(canvasW / srcW, canvasH / srcH);
+    const drawW = srcW * scale;
+    const drawH = srcH * scale;
+    const offsetX = (canvasW - drawW) / 2;
+    const offsetY = (canvasH - drawH) / 2;
+
+    if (
+      clickX < offsetX ||
+      clickX > offsetX + drawW ||
+      clickY < offsetY ||
+      clickY > offsetY + drawH
+    ) {
+      return;
+    }
+
+    const normX = Math.min(1, Math.max(0, (clickX - offsetX) / drawW));
+    const normY = Math.min(1, Math.max(0, (clickY - offsetY) / drawH));
+
+    onAddRoiPoint({
+      x: Math.round(normX * 1000) / 1000,
+      y: Math.round(normY * 1000) / 1000,
+    });
+  };
+
   return (
     <div
       ref={containerRef}
+      onClick={handleContainerClick}
       className={`relative overflow-hidden transition-colors ${
+        roiModeEnabled ? 'cursor-crosshair' : ''
+      } ${
         fullViewport
           ? 'w-full h-full rounded-none border-0 bg-[#101728]'
           : `w-full aspect-[4/3] rounded-[32px] border ${
@@ -672,7 +894,7 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
           muted={audioMuted}
           className={
             videoStream && hasFrame
-              ? 'block w-full h-full object-contain bg-[#151E33]'
+              ? 'block w-full h-full object-contain bg-[#151E33] pointer-events-none'
               : 'hidden'
           }
         />

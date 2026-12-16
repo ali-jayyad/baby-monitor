@@ -13,10 +13,13 @@ import {
   Maximize2,
   Mic,
   Minimize2,
+  Pentagon,
   QrCode,
   Scan,
   ShieldCheck,
   SlidersHorizontal,
+  Trash2,
+  UserCheck,
   Volume2,
   VolumeX,
   Waves,
@@ -29,9 +32,12 @@ import {
   type MonitorStatusSnapshot,
 } from '../shared/coco';
 import {
+  computeRoiMotionLevel,
   evaluateNurseryAlert,
+  filterDetectionsByRoi,
   formatClockTime,
   formatRelativeSeenTime,
+  nextZoomPreset,
   summarizeNurseryActivity,
   type NurseryEvent,
 } from '../shared/alerts';
@@ -102,6 +108,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
   const [showStreamStats, setShowStreamStats] = useState(false);
   const [showActivityLog, setShowActivityLog] = useState(false);
+  const [roiModeEnabled, setRoiModeEnabled] = useState(false);
+  const [roiPolygons, setRoiPolygons] = useState<{ x: number; y: number }[][]>([]);
+  const [currentRoiPoints, setCurrentRoiPoints] = useState<{ x: number; y: number }[]>([]);
   const [lastPersonSeenAt, setLastPersonSeenAt] = useState<number | null>(null);
   const [relativeTick, setRelativeTick] = useState(() => Date.now());
 
@@ -312,15 +321,29 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   // Evaluate nursery sound/motion/person alerts & build lightweight recent timeline
   useEffect(() => {
     if (!token || !status?.cameraRunning || !frameMeta) return;
+
+    const activeRoiPolygons = roiPolygons.filter((p) => p.length >= 3);
+    const isRoiFilterActive = roiModeEnabled && activeRoiPolygons.length > 0;
+
+    const effectiveMotionLevel = isRoiFilterActive
+      ? computeRoiMotionLevel(frameMeta.motionHeatmap, activeRoiPolygons, 0)
+      : (frameMeta.motionLevel ?? 0);
+
+    const effectiveDetections =
+      isRoiFilterActive && (frameMeta.width ?? 0) > 0 && (frameMeta.height ?? 0) > 0
+        ? filterDetectionsByRoi(frameMeta.detections, activeRoiPolygons, frameMeta.width, frameMeta.height)
+        : frameMeta.detections;
+
     const evt = evaluateNurseryAlert({
-      motionLevel: frameMeta.motionLevel ?? 0,
+      motionLevel: effectiveMotionLevel,
       soundLevel: frameMeta.soundLevel ?? 0,
-      personCount: frameMeta.detections.length,
+      personCount: effectiveDetections.length,
       motionThreshold: 25,
       soundThreshold: 35,
       nowMs: Date.now(),
       lastAlertMs: lastEventLoggedAtRef.current,
       cooldownMs: 8000,
+      isRoiActive: isRoiFilterActive,
     });
     if (!evt) return;
 
@@ -353,7 +376,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         // ignore audio chime error
       }
     }
-  }, [token, status?.cameraRunning, frameMeta, alertsEnabled]);
+  }, [token, status?.cameraRunning, frameMeta, alertsEnabled, roiModeEnabled, roiPolygons]);
 
   const startPairingWithCode = useCallback(
     async (rawCode: string) => {
@@ -1300,7 +1323,13 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           ? 'Camera phone has no active microphone'
           : 'Camera in standby';
   const soundLevel = frameMeta?.soundLevel ?? status?.soundLevel ?? 0;
-  const motionLevel = frameMeta?.motionLevel ?? 0;
+  const rawMotionLevel = frameMeta?.motionLevel ?? 0;
+  const activeRoiPolygons = roiPolygons.filter((p) => p.length >= 3);
+  const isRoiFilterActive = roiModeEnabled && activeRoiPolygons.length > 0;
+  const effectiveRoiMotionLevel = isRoiFilterActive
+    ? computeRoiMotionLevel(frameMeta?.motionHeatmap, activeRoiPolygons, 0)
+    : rawMotionLevel;
+  const motionLevel = isRoiFilterActive ? effectiveRoiMotionLevel : rawMotionLevel;
   const nurseryAudioActive = status?.settings.audioEnabled !== false;
   const nurseryActivity = summarizeNurseryActivity({
     cameraRunning: Boolean(status?.cameraRunning),
@@ -1315,6 +1344,15 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   );
   const canPushToTalk = transportKind === 'webrtc' && Boolean(rtcTalkSenderRef.current);
   const linkLabel = transportKind === 'webrtc' ? 'Direct Wi-Fi' : 'Wi-Fi Relay';
+
+  const toggleTalk = useCallback(() => {
+    if (!canPushToTalk) return;
+    if (talking || talkStage === 'connecting') {
+      stopTalking();
+    } else {
+      void startTalking();
+    }
+  }, [canPushToTalk, talking, talkStage, startTalking, stopTalking]);
 
   const renderDisplayPopover = (darkSurface: boolean) => (
     <div
@@ -1443,6 +1481,37 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             <span>Confidence labels</span>
           </span>
           <span className="font-semibold">{showLabels && showBoxes ? 'On' : 'Off'}</span>
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={roiModeEnabled}
+          onClick={() => {
+            setRoiModeEnabled((v) => !v);
+            setCurrentRoiPoints([]);
+          }}
+          className={`w-full min-h-[44px] px-3 rounded-2xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
+            darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-[#F6FAFF] text-[#1D2B44]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <Pentagon className={`w-3.5 h-3.5 ${darkSurface ? 'text-[#7AC4FF]' : 'text-[#49A0E8]'}`} />
+            <span>Detection zones (ROI)</span>
+          </span>
+          <span
+            className={`font-semibold ${
+              roiModeEnabled
+                ? darkSurface
+                  ? 'text-[#7AC4FF]'
+                  : 'text-[#1B639E]'
+                : darkSurface
+                  ? 'text-white/40'
+                  : 'text-[#91A1BA]'
+            }`}
+          >
+            {roiModeEnabled ? 'On' : 'Off'}
+          </span>
         </button>
 
         <button
@@ -1757,130 +1826,380 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const motionFillRatio = status?.cameraRunning ? Math.min(1, Math.max(0, motionLevel / 100)) : 0;
 
   return (
-    <div ref={viewerContainerRef} className="max-w-4xl mx-auto space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-[#1D2B44]">
-            Companion Live View
-          </h1>
-          <p className="text-xs text-[#566885] flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
-            <span className={`font-semibold ${activityToneText}`}>{nurseryActivity.label}</span>
-            <span aria-hidden="true" className="text-[#C7D7EC]">·</span>
-            <span>{linkLabel}</span>
-            {personSeenText && (
-              <>
-                <span aria-hidden="true" className="text-[#C7D7EC]">·</span>
-                <span className="text-[#1D2B44] font-semibold tabular-nums">{personSeenText}</span>
-              </>
-            )}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={handleDisconnect}
-          className="min-h-[44px] px-4 py-2 rounded-full bg-white border border-[#D5E6F8] hover:bg-[#FFF2F2] hover:text-[#9C2F35] hover:border-[#F5C5C7] text-xs font-semibold text-[#1D2B44] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          Disconnect
-        </button>
-      </div>
-
-      {activeAlert && (
-        <div
-          role="alert"
-          className="rounded-3xl border border-[#F5D3BA] bg-[#FFF1E6] px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-xs text-[#7A4414]"
-        >
-          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-            <Bell className="w-4 h-4 text-[#C86E2D] shrink-0 mt-0.5 sm:mt-0" />
-            <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2.5 min-w-0">
-              <span className="font-bold text-[#61340D]">{activeAlert.label}</span>
-              <span className="text-[#7A4414] font-mono-tabular whitespace-nowrap">
-                {activeAlert.valueText} · {formatClockTime(activeAlert.timestamp)}
+    <div ref={viewerContainerRef} className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
+      {/* Left column: Nursery Viewfinder + Overlaid Controls + Action Bar */}
+      <div className="lg:col-span-7 space-y-4">
+        <div className="flex items-baseline justify-between gap-4">
+          <div>
+            <h1 className="font-display text-2xl sm:text-[26px] font-extrabold tracking-tight text-[#1D2B44]">
+              Companion Live View
+            </h1>
+            <p className="text-xs sm:text-sm text-[#566885] mt-0.5">
+              <span className={`font-semibold ${activityToneText}`}>{nurseryActivity.label}</span>
+              <span aria-hidden="true" className="mx-1.5 text-[#C7D7EC]">·</span>
+              <span>{linkLabel}</span>
+              {personSeenText && (
+                <>
+                  <span aria-hidden="true" className="mx-1.5 text-[#C7D7EC]">·</span>
+                  <span className="text-[#1D2B44] font-semibold tabular-nums">{personSeenText}</span>
+                </>
+              )}
+            </p>
+          </div>
+          <div className="shrink-0 flex items-center gap-3 text-xs font-mono-tabular">
+            {talking && (
+              <span className="inline-flex items-center gap-1.5 text-[#1B639E] font-sans font-bold">
+                <Mic className="w-3.5 h-3.5 animate-pulse" />
+                <span>Speaking live</span>
               </span>
-            </div>
+            )}
+            <span className="flex items-center gap-1.5">
+              {status?.cameraRunning ? (
+                <span className="relative flex w-2 h-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#49A0E8] opacity-75" />
+                  <span className="relative inline-flex rounded-full w-2 h-2 bg-[#49A0E8]" />
+                </span>
+              ) : (
+                <span className="w-2 h-2 rounded-full bg-[#7586A3]" />
+              )}
+              <span className={status?.cameraRunning ? 'text-[#1B639E] font-bold' : 'text-[#7586A3]'}>
+                {status?.cameraRunning ? 'LIVE' : 'STANDBY'}
+              </span>
+            </span>
           </div>
-          <button
-            type="button"
-            onClick={() => setActiveAlert(null)}
-            className="shrink-0 min-h-[38px] px-4 rounded-full bg-white border border-[#F5D3BA] hover:bg-[#FFE6D4] text-[#7A4414] font-semibold cursor-pointer whitespace-nowrap"
-          >
-            Dismiss
-          </button>
         </div>
-      )}
 
-      <div className="w-full">
-        <CanvasPreview
-          videoStream={activeWebRtcStream}
-          sourceElement={activeRelayBitmap}
-          liveOverlayRef={activeWebRtcStream ? viewerOverlayRef : undefined}
-          captureActionRef={captureActionRef}
-          sourceWidth={frameMeta?.width ?? 0}
-          sourceHeight={frameMeta?.height ?? 0}
-          detections={displayedDetections}
-          motionHeatmap={showHeatmap ? (frameMeta?.motionHeatmap ?? null) : null}
-          showLabels={showLabels}
-          zoom={zoom}
-          audioMuted={audioMuted || !canListenAudio}
-          renderRevision={renderRevision}
-          emptyTitle={status?.cameraRunning ? 'Waiting for first frame…' : 'Camera in standby'}
-          emptySubtitle={
-            status?.cameraRunning
-              ? 'Connected directly to monitor. Receiving stream.'
-              : 'Tap Start monitor on the camera phone to begin streaming.'
-          }
-          data-testid="companion-canvas"
-        />
-      </div>
-
-      {/* Pastel Nursery Sound & Crib Motion Cards */}
-      <div className="space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-          <div className="flex items-center gap-2 text-xs">
-            <span className="relative flex w-2 h-2">
-              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${activityDotColor}`} />
-              <span className={`relative inline-flex rounded-full w-2 h-2 ${activityDotColor}`} />
-            </span>
-            <span className={`font-semibold ${activityToneText}`}>{nurseryActivity.label}</span>
-            <span className="text-[#C7D7EC]" aria-hidden="true">·</span>
-            <span className="text-[#566885]">
-              {talkStage === 'connecting'
-                ? 'Connecting microphone…'
-                : talking
-                  ? 'Speaking to nursery'
-                  : !status?.cameraRunning
-                    ? 'Camera in standby'
-                    : !nurseryAudioActive
-                      ? 'Room mic off'
-                      : audioMuted
-                        ? 'Viewer muted (visual meter active)'
-                        : 'Listening live'}
-            </span>
+        {activeAlert && (
+          <div
+            role="alert"
+            className="rounded-3xl border border-[#F5D3BA] bg-[#FFF1E6] px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-xs text-[#7A4414]"
+          >
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+              <Bell className="w-4 h-4 text-[#C86E2D] shrink-0 mt-0.5 sm:mt-0" />
+              <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2.5 min-w-0">
+                <span className="font-bold text-[#61340D]">{activeAlert.label}</span>
+                <span className="text-[#7A4414] font-mono-tabular whitespace-nowrap">
+                  {activeAlert.valueText} · {formatClockTime(activeAlert.timestamp)}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveAlert(null)}
+              className="shrink-0 min-h-[38px] px-4 rounded-full bg-white border border-[#F5D3BA] hover:bg-[#FFE6D4] text-[#7A4414] font-semibold cursor-pointer whitespace-nowrap"
+            >
+              Dismiss
+            </button>
           </div>
-          {personSeenText && (
-            <span className="text-xs font-semibold text-[#1D2B44] tabular-nums">{personSeenText}</span>
+        )}
+
+        <div className="relative w-full">
+          <CanvasPreview
+            videoStream={activeWebRtcStream}
+            sourceElement={activeRelayBitmap}
+            liveOverlayRef={activeWebRtcStream ? viewerOverlayRef : undefined}
+            captureActionRef={captureActionRef}
+            sourceWidth={frameMeta?.width ?? 0}
+            sourceHeight={frameMeta?.height ?? 0}
+            detections={displayedDetections}
+            motionHeatmap={showHeatmap ? (frameMeta?.motionHeatmap ?? null) : null}
+            showLabels={showLabels}
+            zoom={zoom}
+            audioMuted={audioMuted || !canListenAudio}
+            renderRevision={renderRevision}
+            roiModeEnabled={roiModeEnabled}
+            roiPolygons={roiPolygons}
+            currentRoiPoints={currentRoiPoints}
+            onAddRoiPoint={(pt) => {
+              setCurrentRoiPoints((prev) => {
+                if (prev.length >= 8) return prev;
+                const next = [...prev, pt];
+                if (next.length >= 3) {
+                  const first = next[0];
+                  const dx = pt.x - first.x;
+                  const dy = pt.y - first.y;
+                  if (Math.hypot(dx, dy) < 0.08 && next.length >= 4) {
+                    const completed = next.slice(0, -1);
+                    setRoiPolygons((polyPrev) => {
+                      if (polyPrev.length >= 5) return polyPrev;
+                      return [...polyPrev, completed];
+                    });
+                    return [];
+                  }
+                }
+                return next;
+              });
+            }}
+            onResetRoi={() => {
+              setRoiPolygons([]);
+              setCurrentRoiPoints([]);
+            }}
+            onUndoRoiPoint={() => {
+              setCurrentRoiPoints((prev) => prev.slice(0, -1));
+            }}
+            emptyTitle={status?.cameraRunning ? 'Waiting for first frame…' : 'Camera in standby'}
+            emptySubtitle={
+              status?.cameraRunning
+                ? 'Connected directly to monitor. Receiving stream.'
+                : 'Tap Start monitor on the camera phone to begin streaming.'
+            }
+            data-testid="companion-canvas"
+          />
+
+          {/* Overlaid on feed display: Zoom button & Full screen button */}
+          <div className="absolute bottom-3 right-3 z-20 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => nextZoomPreset(z))}
+              aria-label={`Current zoom ${zoom}x. Tap to toggle.`}
+              className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-[#151E33]/75 hover:bg-[#151E33]/90 text-white backdrop-blur-md border border-white/20 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-md active:scale-95"
+              title="Zoom video (1x, 1.5x, 2x)"
+            >
+              <Scan className="w-3.5 h-3.5 text-[#7AC4FF]" />
+              <span>{zoom}x</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              aria-label="Toggle full screen"
+              className="min-h-[36px] min-w-[36px] p-2 rounded-full bg-[#151E33]/75 hover:bg-[#151E33]/90 text-white backdrop-blur-md border border-white/20 text-xs font-bold flex items-center justify-center transition-all cursor-pointer shadow-md active:scale-95"
+              title="Full screen view"
+            >
+              <Maximize2 className="w-3.5 h-3.5 text-white" />
+            </button>
+          </div>
+
+          {/* Overlaid on feed display: Snapshot capture button */}
+          <div className="absolute top-3 right-3 z-20 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleSnapshot()}
+              disabled={!hasStreamMedia}
+              aria-label="Save snapshot"
+              className={`min-h-[36px] px-3.5 py-1.5 rounded-full backdrop-blur-md border text-xs font-semibold flex items-center gap-1.5 transition-all shadow-md ${
+                !hasStreamMedia
+                  ? 'bg-[#151E33]/40 border-white/10 text-white/40 cursor-not-allowed'
+                  : snapshotSaved
+                    ? 'bg-[#49A0E8] border-[#49A0E8] text-white cursor-pointer'
+                    : 'bg-[#151E33]/75 hover:bg-[#151E33]/90 border-white/20 text-white cursor-pointer active:scale-95'
+              }`}
+              title="Save video snapshot"
+            >
+              {snapshotSaved ? <Check className="w-3.5 h-3.5 text-white" /> : <Camera className="w-3.5 h-3.5 text-[#7AC4FF]" />}
+              <span>{snapshotSaved ? 'Saved' : 'Snapshot'}</span>
+            </button>
+          </div>
+
+          {/* ROI Drawing Overlay Banner */}
+          {roiModeEnabled && (
+            <div className="absolute top-3 left-3 right-3 z-30 flex flex-wrap items-center justify-between gap-2 bg-[#162035]/92 backdrop-blur-md border border-white/20 px-4 py-2.5 rounded-2xl text-xs text-white shadow-xl">
+              <div className="flex items-center gap-2">
+                <Pentagon className="w-4 h-4 text-[#7AC4FF]" />
+                <span className="font-semibold">
+                  Draw Detection Zones ({activeRoiPolygons.length}/5 zones)
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {currentRoiPoints.length >= 3 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoiPolygons((polyPrev) => {
+                        if (polyPrev.length >= 5) return polyPrev;
+                        return [...polyPrev, currentRoiPoints];
+                      });
+                      setCurrentRoiPoints([]);
+                    }}
+                    className="px-3 py-1.5 rounded-full bg-[#49A0E8] hover:bg-[#368CD6] text-white font-semibold transition-colors cursor-pointer"
+                  >
+                    Close zone
+                  </button>
+                )}
+                {currentRoiPoints.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCurrentRoiPoints((prev) => prev.slice(0, -1))}
+                    className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white font-semibold transition-colors cursor-pointer"
+                  >
+                    Undo point
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoiPolygons([]);
+                    setCurrentRoiPoints([]);
+                  }}
+                  className="px-3 py-1.5 rounded-full bg-red-500/20 hover:bg-red-500/30 text-red-200 font-semibold transition-colors cursor-pointer flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Reset</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoiModeEnabled(false);
+                    setCurrentRoiPoints([]);
+                  }}
+                  className="px-3.5 py-1.5 rounded-full bg-[#49A0E8] hover:bg-[#368CD6] text-white font-bold transition-colors cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          {/* Tile 1: Room Sound (Soft Mint Pastel) */}
+        {/* Clean Action Bar below feed (Redundant audio/talk/fullscreen/display buttons removed) */}
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
           <button
             type="button"
-            aria-pressed={status?.settings.audioEnabled !== false}
+            role="switch"
+            aria-checked={roiModeEnabled}
             onClick={() => {
-              const currentEnabled = status?.settings.audioEnabled !== false;
-              if (transportKind === 'webrtc' && rtcDcRef.current?.readyState === 'open') {
-                rtcDcRef.current.send(
-                  JSON.stringify({
-                    type: 'settings:set',
-                    settings: { audioEnabled: !currentEnabled },
-                  }),
-                );
-              }
-              setAudioMuted(currentEnabled);
+              setRoiModeEnabled((v) => !v);
+              setCurrentRoiPoints([]);
             }}
-            className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] ${
-              status?.settings.audioEnabled !== false
+            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+              roiModeEnabled
+                ? 'bg-[#E5F3FF] border-[#BBE0FC] text-[#184C78] shadow-xs'
+                : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F3F8FF]'
+            }`}
+          >
+            <Pentagon className={`w-4 h-4 ${roiModeEnabled ? 'text-[#1B639E]' : 'text-[#49A0E8]'}`} />
+            <span>{roiModeEnabled ? 'Drawing zones' : 'Draw zones'}</span>
+            {activeRoiPolygons.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-[#49A0E8]/20 text-[#1B639E] font-bold text-[10px]">
+                {activeRoiPolygons.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAlertsEnabled((v) => !v)}
+            aria-pressed={alertsEnabled}
+            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+              alertsEnabled
+                ? 'bg-[#FFF1E6] border-[#F5D3BA] text-[#7A4414]'
+                : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF]'
+            }`}
+          >
+            {alertsEnabled ? (
+              <Bell className="w-4 h-4 text-[#C86E2D]" />
+            ) : (
+              <BellOff className="w-4 h-4 text-[#7586A3]" />
+            )}
+            <span>{alertsEnabled ? 'Alerts on' : 'Alerts off'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleTorchToggle()}
+            disabled={torchDisabled}
+            aria-pressed={Boolean(status?.torchOn)}
+            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-colors ${
+              !status?.cameraRunning || !status?.torchSupported
+                ? 'bg-[#F0F5FB] border-[#DCEAF8] text-[#9AA9C0] cursor-not-allowed'
+                : status.torchOn
+                  ? 'bg-[#FFF3DC] border-[#F2CF8D] text-[#7D4F12] cursor-pointer'
+                  : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF] cursor-pointer'
+            }`}
+          >
+            <Flashlight className="w-4 h-4" />
+            <span>{torchBusy ? 'Updating…' : status?.torchOn ? 'Light on' : 'Flashlight'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDisconnect}
+            className="ml-auto min-h-[46px] px-4 py-2.5 rounded-full bg-white border border-[#D5E6F8] hover:bg-[#FFF2F2] hover:text-[#9C2F35] hover:border-[#F5C5C7] text-xs font-semibold text-[#1D2B44] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Disconnect</span>
+          </button>
+        </div>
+
+        {(streamError || talkError) && (
+          <div role="status" className="rounded-2xl border border-[#F5D3BA] bg-[#FFF1E6] p-3.5 text-xs text-[#7A4414]">
+            {talkError || streamError}
+          </div>
+        )}
+
+        {!talkError && !streamError && talkNotice && (
+          <div role="status" className="rounded-2xl border border-[#BBE0FC] bg-[#E5F3FF] p-3.5 text-xs text-[#184C78]">
+            {talkNotice}
+          </div>
+        )}
+      </div>
+
+      {/* Right column: 4 Same-Sized Interactive Status & Action Cards (2x2 Grid) */}
+      <div className="lg:col-span-5 space-y-4">
+        <div className="grid grid-cols-2 gap-3.5">
+          {/* Tile 1: Persons Detected / Presence (Signature Baby Blue Pastel) */}
+          <button
+            type="button"
+            aria-pressed={showBoxes}
+            onClick={() => setShowBoxes((v) => !v)}
+            className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between min-h-[160px] ${
+              showBoxes
+                ? 'bg-[#E5F3FF] border-[#BBE0FC] hover:border-[#95CEF9] shadow-[0_8px_22px_-12px_rgba(45,127,196,0.22)]'
+                : 'bg-[#F1F5FB] border-[#DCE6F2] hover:bg-[#E9F0F9]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`text-xs font-semibold ${
+                  showBoxes ? 'text-[#1B5B91]' : 'text-[#566885]'
+                }`}
+              >
+                Presence
+              </span>
+              <span
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  showBoxes
+                    ? 'bg-white/90 text-[#49A0E8]'
+                    : 'bg-white/80 text-[#7586A3]'
+                }`}
+              >
+                <UserCheck className="w-4 h-4" />
+              </span>
+            </div>
+            <p
+              className={`font-display text-xl font-extrabold tabular-nums ${
+                showBoxes ? 'text-[#14436B]' : 'text-[#566885]'
+              }`}
+            >
+              {!showBoxes
+                ? 'Off'
+                : !status?.cameraRunning
+                  ? 'Standby'
+                  : displayedDetections.length > 0
+                    ? `${displayedDetections.length} ${displayedDetections.length === 1 ? 'person' : 'people'}`
+                    : 'Clear'}
+            </p>
+            <div className="space-y-1.5">
+              <div className="h-1.5 w-full rounded-full bg-white/80 overflow-hidden">
+                <div
+                  className={`h-full w-full origin-left rounded-full bg-[#49A0E8] transition-transform duration-150 ${
+                    showBoxes && displayedDetections.length > 0 ? 'scale-x-100' : 'scale-x-0'
+                  }`}
+                />
+              </div>
+              <p className="text-[11px] text-[#566885]">
+                {showBoxes ? 'Boxes on · tap to pause' : 'Detection off · tap to enable'}
+              </p>
+            </div>
+          </button>
+
+          {/* Tile 2: Room Sound (Soft Mint Pastel) */}
+          <button
+            type="button"
+            aria-pressed={!audioMuted && canListenAudio}
+            onClick={() => setAudioMuted((v) => !v)}
+            className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between min-h-[160px] ${
+              !audioMuted && canListenAudio
                 ? 'bg-[#E8F8F2] border-[#BEEAD9] hover:border-[#9ADAC2] shadow-[0_8px_22px_-12px_rgba(31,122,92,0.2)]'
                 : 'bg-[#F1F5FB] border-[#DCE6F2] hover:bg-[#E9F0F9]'
             }`}
@@ -1888,19 +2207,19 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             <div className="flex items-center justify-between gap-2">
               <span
                 className={`text-xs font-semibold ${
-                  status?.settings.audioEnabled !== false ? 'text-[#1D6B51]' : 'text-[#566885]'
+                  !audioMuted && canListenAudio ? 'text-[#1D6B51]' : 'text-[#566885]'
                 }`}
               >
                 Room sound
               </span>
               <span
                 className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                  status?.settings.audioEnabled !== false
+                  !audioMuted && canListenAudio
                     ? 'bg-white/90 text-[#289671]'
                     : 'bg-white/80 text-[#7586A3]'
                 }`}
               >
-                {status?.settings.audioEnabled !== false ? (
+                {!audioMuted && canListenAudio ? (
                   <Volume2 className="w-4 h-4" />
                 ) : (
                   <VolumeX className="w-4 h-4" />
@@ -1909,18 +2228,16 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             </div>
             <p
               className={`font-display text-xl font-extrabold tabular-nums ${
-                status?.settings.audioEnabled !== false ? 'text-[#144D3A]' : 'text-[#566885]'
+                !audioMuted && canListenAudio ? 'text-[#144D3A]' : 'text-[#566885]'
               }`}
             >
               {!status?.cameraRunning
-                ? '—'
-                : status?.settings.audioEnabled === false
-                  ? 'Off'
-                  : soundLevel >= 35
-                    ? `Loud · ${soundLevel}%`
-                    : soundLevel >= 14
-                      ? `Noticeable · ${soundLevel}%`
-                      : `Calm · ${soundLevel}%`}
+                ? 'Standby'
+                : !canListenAudio
+                  ? 'No audio'
+                  : audioMuted
+                    ? 'Muted'
+                    : `${soundLevel}%`}
             </p>
             <div className="space-y-1.5">
               <div className="h-1.5 w-full rounded-full bg-white/80 overflow-hidden">
@@ -1930,17 +2247,21 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 />
               </div>
               <p className="text-[11px] text-[#566885]">
-                {status?.settings.audioEnabled !== false ? 'Tap to mute' : 'Tap to enable'}
+                {!canListenAudio
+                  ? 'Wi-Fi relay'
+                  : audioMuted
+                    ? 'Muted · tap to listen'
+                    : 'Live · tap to mute'}
               </p>
             </div>
           </button>
 
-          {/* Tile 2: Crib Motion (Soft Lavender Pastel) */}
+          {/* Tile 3: Heat Map (Soft Lavender Pastel) */}
           <button
             type="button"
             aria-pressed={showHeatmap}
             onClick={() => setShowHeatmap((v) => !v)}
-            className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] ${
+            className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between min-h-[160px] ${
               showHeatmap
                 ? 'bg-[#F2EDFD] border-[#D9CCF5] hover:border-[#C2B0ED] shadow-[0_8px_22px_-12px_rgba(92,66,166,0.2)]'
                 : 'bg-[#F1F5FB] border-[#DCE6F2] hover:bg-[#E9F0F9]'
@@ -1952,7 +2273,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                   showHeatmap ? 'text-[#523B91]' : 'text-[#566885]'
                 }`}
               >
-                Crib motion
+                {isRoiFilterActive ? 'Zone motion' : 'Heat map'}
               </span>
               <span
                 className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
@@ -1969,268 +2290,162 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 showHeatmap ? 'text-[#3A286B]' : 'text-[#566885]'
               }`}
             >
-              {!status?.cameraRunning
-                ? '—'
-                : motionLevel >= 25
-                  ? `Active · ${motionLevel}%`
-                  : motionLevel >= 8
-                    ? `Stirring · ${motionLevel}%`
-                    : `Still · ${motionLevel}%`}
+              {!showHeatmap
+                ? 'Off'
+                : !status?.cameraRunning
+                  ? 'Standby'
+                  : motionLevel < 5
+                    ? 'Calm'
+                    : `${motionLevel}%`}
             </p>
             <div className="space-y-1.5">
               <div className="h-1.5 w-full rounded-full bg-white/80 overflow-hidden">
                 <div
                   className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
-                    motionLevel >= 25 ? 'bg-[#E58A3C]' : 'bg-[#866BD1]'
+                    motionLevel >= 20 ? 'bg-[#E58D45]' : 'bg-[#866BD1]'
                   }`}
                   style={{ transform: `scaleX(${motionFillRatio})` }}
                 />
               </div>
               <p className="text-[11px] text-[#566885]">
-                {showHeatmap ? 'Heatmap on · tap to toggle' : 'Tap to show heatmap'}
+                {showHeatmap ? 'Heatmap on · tap to turn off' : 'Tap to show heatmap'}
+              </p>
+            </div>
+          </button>
+
+          {/* Tile 4: Push to Talk (Warm Peach Pastel) - One tap to enable, again tap to disable */}
+          <button
+            type="button"
+            aria-pressed={talking}
+            disabled={!canPushToTalk}
+            onClick={toggleTalk}
+            className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between min-h-[160px] ${
+              !canPushToTalk
+                ? 'bg-[#F1F5FB] border-[#DCE6F2] opacity-70 cursor-not-allowed'
+                : talking
+                  ? 'bg-[#FFF1E6] border-[#F5D3BA] hover:border-[#ECB994] shadow-[0_8px_22px_-12px_rgba(168,93,34,0.18)] ring-2 ring-[#49A0E8]/50'
+                  : 'bg-[#F1F5FB] border-[#DCE6F2] hover:bg-[#E9F0F9]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`text-xs font-semibold ${
+                  talking ? 'text-[#8C4D1E]' : 'text-[#566885]'
+                }`}
+              >
+                Push to talk
+              </span>
+              <span
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  talking
+                    ? 'bg-white/90 text-[#C86E2D] ring-2 ring-[#49A0E8]/40'
+                    : 'bg-white/80 text-[#7586A3]'
+                }`}
+              >
+                <Mic className={`w-4 h-4 ${talking ? 'animate-pulse text-[#49A0E8]' : ''}`} />
+              </span>
+            </div>
+            <p
+              className={`font-display text-xl font-extrabold tabular-nums ${
+                talking ? 'text-[#663612]' : 'text-[#566885]'
+              }`}
+            >
+              {talkStage === 'connecting'
+                ? 'Connecting…'
+                : talking
+                  ? 'Speaking live'
+                  : !canPushToTalk
+                    ? 'Relay only'
+                    : 'Tap to talk'}
+            </p>
+            <div className="space-y-1.5">
+              <div className="h-1.5 w-full rounded-full bg-white/80 overflow-hidden">
+                <div
+                  className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
+                    talking ? 'bg-[#49A0E8] animate-pulse scale-x-100' : 'bg-[#C7D7EC] scale-x-0'
+                  }`}
+                />
+              </div>
+              <p className="text-[11px] text-[#566885]">
+                {!canPushToTalk
+                  ? 'Direct link required'
+                  : talking
+                    ? 'Mic active · tap to stop'
+                    : 'Tap to speak to baby'}
               </p>
             </div>
           </button>
         </div>
 
-        {showStreamStats && (
-          <div className="pt-1 px-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#566885] font-mono-tabular">
-            <span>
-              Video{' '}
-              <strong className="text-[#1D2B44] font-semibold">
-                {frameMeta?.videoFps ?? status?.videoFps ?? 0}
-              </strong>{' '}
-              fps
-            </span>
-            <span aria-hidden="true" className="text-[#C7D7EC]">·</span>
-            <span>
-              Det{' '}
-              <strong className="text-[#1D2B44] font-semibold">
-                {frameMeta?.detectionFps ?? status?.detectionFps ?? 0}
-              </strong>{' '}
-              /s
-            </span>
-            <span aria-hidden="true" className="text-[#C7D7EC]">·</span>
-            <span>
-              Inference{' '}
-              <strong className="text-[#1D2B44] font-semibold">
-                {frameMeta?.inferenceMs !== null && frameMeta?.inferenceMs !== undefined
-                  ? `${frameMeta.inferenceMs} ms`
-                  : '—'}
-              </strong>
-            </span>
-            <span aria-hidden="true" className="text-[#C7D7EC]">·</span>
-            <span>{frameMeta?.accelerator ?? status?.accelerator ?? 'Off'}</span>
-          </div>
-        )}
-      </div>
-
-      {/* Plush Full-Pill Bedside Control Dock + Display Popover */}
-      <div ref={displayMenuRef} className="relative">
-        {displayMenuOpen && (
-          <div className="mb-2.5 flex justify-end">
-            {renderDisplayPopover(false)}
-          </div>
-        )}
-
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setAudioMuted((v) => !v)}
-            disabled={!canListenAudio}
-            aria-pressed={!audioMuted && canListenAudio}
-            title={!canListenAudio ? audioDisabledTitle : audioMuted ? 'Unmute nursery audio' : 'Mute nursery audio'}
-            className={`min-h-[46px] px-4 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
-              !canListenAudio
-                ? 'bg-[#F0F5FB] border-[#DCEAF8] text-[#9AA9C0] cursor-not-allowed'
-                : !audioMuted
-                  ? 'bg-[#E5F3FF] border-[#BBE0FC] text-[#184C78] cursor-pointer'
-                  : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF] cursor-pointer'
-            }`}
-          >
-            {audioMuted || !canListenAudio ? (
-              <VolumeX className="w-4 h-4 shrink-0" />
-            ) : (
-              <Volume2 className="w-4 h-4 shrink-0" />
-            )}
-            <span>{!canListenAudio ? 'Audio off' : audioMuted ? 'Listen' : 'Sound on'}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!canPushToTalk}
-            aria-pressed={talking}
-            aria-label={talking ? 'Speaking to nursery' : 'Hold to talk to nursery'}
-            title={
-              !canPushToTalk
-                ? 'Push-to-talk requires direct WebRTC link'
-                : 'Press and hold to talk to the monitor phone'
-            }
-            onPointerDown={(e) => {
-              if (!canPushToTalk) return;
-              if (e.pointerType === 'mouse' && e.button !== 0) return;
-              e.preventDefault();
-              try {
-                e.currentTarget.setPointerCapture(e.pointerId);
-              } catch {
-                // ignore pointer capture error
-              }
-              void startTalking();
-            }}
-            onPointerUp={() => stopTalking()}
-            onPointerCancel={() => stopTalking()}
-            onContextMenu={(e) => e.preventDefault()}
-            onKeyDown={(e) => {
-              if (!canPushToTalk) return;
-              if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
-                e.preventDefault();
-                void startTalking();
-              }
-            }}
-            onKeyUp={(e) => {
-              if (e.key === ' ' || e.key === 'Enter') {
-                e.preventDefault();
-                stopTalking();
-              }
-            }}
-            onBlur={() => {
-              if (talkWantedRef.current) stopTalking();
-            }}
-            className={`min-h-[46px] px-4 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors select-none touch-none ${
-              !canPushToTalk
-                ? 'bg-[#F0F5FB] border-[#DCEAF8] text-[#9AA9C0] cursor-not-allowed'
-                : talking
-                  ? 'bg-[#49A0E8] border-[#49A0E8] text-white shadow-[0_6px_18px_-4px_rgba(73,160,232,0.5)] cursor-pointer'
-                  : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF] cursor-pointer'
-            }`}
-          >
-            <Mic className="w-4 h-4 shrink-0" />
-            <span>
-              {talkStage === 'connecting' ? 'Starting…' : talking ? 'Speaking…' : 'Hold to talk'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAlertsEnabled((v) => !v)}
-            aria-pressed={alertsEnabled}
-            className={`min-h-[46px] px-4 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
-              alertsEnabled
-                ? 'bg-[#FFF1E6] border-[#F5D3BA] text-[#7A4414]'
-                : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF]'
-            }`}
-          >
-            {alertsEnabled ? (
-              <Bell className="w-4 h-4 shrink-0" />
-            ) : (
-              <BellOff className="w-4 h-4 shrink-0" />
-            )}
-            <span>{alertsEnabled ? 'Alerts on' : 'Alerts off'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleTorchToggle()}
-            disabled={torchDisabled}
-            aria-pressed={Boolean(status?.torchOn)}
-            className={`min-h-[46px] px-4 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
-              !status?.cameraRunning || !status?.torchSupported
-                ? 'bg-[#F0F5FB] border-[#DCEAF8] text-[#9AA9C0] cursor-not-allowed'
-                : status.torchOn
-                  ? 'bg-[#FFF1E6] border-[#F5D3BA] text-[#7A4414] cursor-pointer'
-                  : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF] cursor-pointer'
-            }`}
-          >
-            <Flashlight className="w-4 h-4 shrink-0" />
-            <span>{torchBusy ? 'Updating…' : status?.torchOn ? 'Light on' : 'Flashlight'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setDisplayMenuOpen(false);
-              void toggleFullscreen();
-            }}
-            className="min-h-[46px] px-4 py-2 rounded-full bg-[#F2EDFD] border border-[#D9CCF5] hover:bg-[#E7DFFB] text-xs font-semibold text-[#4A3882] flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
-          >
-            <Maximize2 className="w-4 h-4 shrink-0" />
-            <span>Full screen</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setDisplayMenuOpen((v) => !v)}
-            aria-expanded={displayMenuOpen}
-            aria-haspopup="dialog"
-            className={`col-span-2 sm:col-span-1 sm:ml-auto min-h-[46px] px-4 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
-              displayMenuOpen || zoom > 1 || showStreamStats
-                ? 'bg-[#E5F3FF] border-[#BBE0FC] text-[#184C78]'
-                : 'bg-[#EAF2FC] border-[#D5E6F8] text-[#1D2B44] hover:bg-[#DCEAF9]'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4 shrink-0" />
-            <span>{zoom > 1 ? `Display · ${zoom}x` : 'Display'}</span>
-          </button>
+        {/* Stream Telemetry Stats */}
+        <div className="pt-1 px-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#566885] font-mono-tabular">
+          <span>
+            Video <strong className="text-[#1D2B44] font-semibold">{frameMeta?.videoFps ?? status?.videoFps ?? 0}</strong> fps
+          </span>
+          <span aria-hidden="true" className="text-[#C7D7EC]">·</span>
+          <span>
+            Det <strong className="text-[#1D2B44] font-semibold">{frameMeta?.detectionFps ?? status?.detectionFps ?? 0}</strong> /s
+          </span>
+          <span aria-hidden="true" className="text-[#C7D7EC]">·</span>
+          <span>
+            Inference{' '}
+            <strong className="text-[#1D2B44] font-semibold">
+              {frameMeta?.inferenceMs !== null && frameMeta?.inferenceMs !== undefined
+                ? `${frameMeta.inferenceMs} ms`
+                : '—'}
+            </strong>
+          </span>
+          <span aria-hidden="true" className="text-[#C7D7EC]">·</span>
+          <span>{frameMeta?.accelerator ?? status?.accelerator ?? 'Off'}</span>
         </div>
-      </div>
 
-      <div className="space-y-2">
-        <div className="flex items-center justify-between px-1">
-          <button
-            type="button"
-            onClick={() => setShowActivityLog((v) => !v)}
-            className="text-xs font-semibold text-[#566885] hover:text-[#1D2B44] flex items-center gap-1.5 cursor-pointer min-h-[38px]"
-          >
-            <span>{showActivityLog ? 'Hide recent activity' : `Show recent activity (${activityLog.length})`}</span>
-          </button>
-          {showActivityLog && activityLog.length > 0 && (
+        {/* Collapsible Recent Activity Section */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between px-1">
             <button
               type="button"
-              onClick={() => setActivityLog([])}
-              className="text-xs font-semibold text-[#566885] hover:text-[#1D2B44] cursor-pointer"
+              onClick={() => setShowActivityLog((v) => !v)}
+              className="text-xs font-semibold text-[#566885] hover:text-[#1D2B44] flex items-center gap-1.5 cursor-pointer min-h-[38px]"
             >
-              Clear
+              <span>{showActivityLog ? 'Hide recent activity' : `Show recent activity (${activityLog.length})`}</span>
             </button>
+            {showActivityLog && activityLog.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActivityLog([])}
+                className="text-xs font-semibold text-[#566885] hover:text-[#1D2B44] cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          {showActivityLog && (
+            <section
+              aria-label="Recent nursery activity"
+              className="rounded-[28px] bg-white border border-[#DCEAF8] shadow-[0_12px_32px_-12px_rgba(30,74,122,0.08)] px-5 py-4 space-y-2.5 animate-fadeIn"
+            >
+              {activityLog.length === 0 ? (
+                <p className="text-xs text-[#7586A3] py-1">No recent nursery events recorded yet.</p>
+              ) : (
+                <div className="divide-y divide-[#EDF3FA]">
+                  {activityLog.map((item) => (
+                    <div
+                      key={item.id}
+                      className="py-2 flex items-center justify-between gap-3 text-xs font-mono-tabular"
+                    >
+                      <span className="text-[#1D2B44] font-sans font-medium">{item.label}</span>
+                      <span className="text-[#566885] shrink-0">
+                        {item.valueText} · {formatClockTime(item.timestamp)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           )}
         </div>
-
-        {showActivityLog && (
-          <section
-            aria-label="Recent nursery activity"
-            className="rounded-[28px] bg-white border border-[#DCEAF8] shadow-[0_12px_32px_-12px_rgba(30,74,122,0.08)] px-5 py-4 space-y-2.5 animate-fadeIn"
-          >
-            {activityLog.length === 0 ? (
-              <p className="text-xs text-[#7586A3] py-1">No recent nursery events recorded yet.</p>
-            ) : (
-              <div className="divide-y divide-[#EDF3FA]">
-                {activityLog.map((item) => (
-                  <div
-                    key={item.id}
-                    className="py-2 flex items-center justify-between gap-3 text-xs font-mono-tabular"
-                  >
-                    <span className="text-[#1D2B44] font-sans font-medium">{item.label}</span>
-                    <span className="text-[#566885] shrink-0">
-                      {item.valueText} · {formatClockTime(item.timestamp)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
       </div>
-
-      {(streamError || talkError) && (
-        <div role="status" className="rounded-2xl border border-[#F5D3BA] bg-[#FFF1E6] p-3.5 text-xs text-[#7A4414]">
-          {talkError || streamError}
-        </div>
-      )}
-
-      {!talkError && !streamError && talkNotice && (
-        <div role="status" className="rounded-2xl border border-[#BBE0FC] bg-[#E5F3FF] p-3.5 text-xs text-[#184C78]">
-          {talkNotice}
-        </div>
-      )}
     </div>
   );
 };

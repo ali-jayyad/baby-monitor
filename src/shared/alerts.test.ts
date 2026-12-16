@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeAudioLevelPercent,
+  computeRoiMotionLevel,
   evaluateNurseryAlert,
+  filterDetectionsByRoi,
   formatRelativeSeenTime,
+  isPointInAnyPolygon,
+  isPointInPolygon,
   nextZoomPreset,
   summarizeNurseryActivity,
 } from './alerts';
@@ -109,5 +113,105 @@ test('formatRelativeSeenTime formats live and elapsed person detection timestamp
   assert.equal(formatRelativeSeenTime(now - 15_000, now, false), 'Person detected just now');
   assert.equal(formatRelativeSeenTime(now - 2 * 60_000, now, false), 'Person detected 2m ago');
   assert.equal(formatRelativeSeenTime(now - 2 * 3600_000, now, false), 'Person detected 2h ago');
+});
+
+test('isPointInPolygon and isPointInAnyPolygon correctly classify interior points', () => {
+  const square = [
+    { x: 0.2, y: 0.2 },
+    { x: 0.8, y: 0.2 },
+    { x: 0.8, y: 0.8 },
+    { x: 0.2, y: 0.8 },
+  ];
+  assert.equal(isPointInPolygon({ x: 0.5, y: 0.5 }, square), true);
+  assert.equal(isPointInPolygon({ x: 0.1, y: 0.5 }, square), false);
+  assert.equal(isPointInPolygon({ x: 0.9, y: 0.9 }, square), false);
+  assert.equal(isPointInPolygon({ x: 0.5, y: 0.5 }, [{ x: 0, y: 0 }, { x: 1, y: 1 }]), false);
+
+  assert.equal(isPointInAnyPolygon({ x: 0.5, y: 0.5 }, [square]), true);
+  assert.equal(isPointInAnyPolygon({ x: 0.05, y: 0.05 }, [square]), false);
+});
+
+test('computeRoiMotionLevel isolates motion within drawn ROI shapes', () => {
+  // 4x4 grid (16 bins)
+  // Crib zone in top-left quadrant [0..0.5, 0..0.5]
+  const zone = [
+    { x: 0, y: 0 },
+    { x: 0.5, y: 0 },
+    { x: 0.5, y: 0.5 },
+    { x: 0, y: 0.5 },
+  ];
+
+  // Motion outside zone (bottom right, row 3 col 3 = index 15)
+  const outsideHeatmap = {
+    cols: 4,
+    rows: 4,
+    bins: new Array(16).fill(0),
+  };
+  outsideHeatmap.bins[15] = 200; // heavy motion outside
+
+  const outsideLevel = computeRoiMotionLevel(outsideHeatmap, [zone], 0);
+  assert.equal(outsideLevel, 0, `Expected 0 motion inside zone, got ${outsideLevel}`);
+
+  // Motion inside zone (top left, row 0 col 0 = index 0)
+  const insideHeatmap = {
+    cols: 4,
+    rows: 4,
+    bins: new Array(16).fill(0),
+  };
+  insideHeatmap.bins[0] = 200; // heavy motion inside
+
+  const insideLevel = computeRoiMotionLevel(insideHeatmap, [zone], 0);
+  assert.ok(insideLevel >= 60, `Expected strong motion >= 60 in zone, got ${insideLevel}`);
+});
+
+test('filterDetectionsByRoi and evaluateNurseryAlert with ROI active', () => {
+  const cribPoly = [
+    { x: 0.1, y: 0.1 },
+    { x: 0.6, y: 0.1 },
+    { x: 0.6, y: 0.6 },
+    { x: 0.1, y: 0.6 },
+  ];
+
+  const detections = [
+    {
+      classId: 0,
+      label: 'person',
+      confidence: 0.9,
+      x1: 150,
+      y1: 150,
+      x2: 250,
+      y2: 250,
+      group: 'person' as const,
+    },
+    {
+      classId: 0,
+      label: 'person',
+      confidence: 0.85,
+      x1: 700,
+      y1: 700,
+      x2: 800,
+      y2: 800,
+      group: 'person' as const,
+    },
+  ];
+
+  const filtered = filterDetectionsByRoi(detections, [cribPoly], 1000, 1000);
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].x1, 150);
+
+  const zoneAlert = evaluateNurseryAlert({
+    motionLevel: 55,
+    soundLevel: 10,
+    personCount: 1,
+    motionThreshold: 25,
+    soundThreshold: 35,
+    nowMs: 20000,
+    lastAlertMs: 1000,
+    isRoiActive: true,
+  });
+
+  assert.equal(zoneAlert?.kind, 'motion');
+  assert.equal(zoneAlert?.label, 'Zone movement detected');
+  assert.ok(zoneAlert?.valueText.includes('in zone'));
 });
 

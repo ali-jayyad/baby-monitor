@@ -1,3 +1,5 @@
+import type { FilteredDetectionBox, MotionHeatmapGrid } from './coco';
+
 export type NurseryEventKind = 'motion' | 'sound' | 'person';
 
 export interface NurseryEvent {
@@ -17,6 +19,114 @@ export interface AlertEvaluationInput {
   nowMs: number;
   lastAlertMs: number;
   cooldownMs?: number;
+  isRoiActive?: boolean;
+}
+
+export interface RoiPoint {
+  x: number;
+  y: number;
+}
+
+/**
+ * Standard ray-casting point-in-polygon check with normalized (0..1) coordinates.
+ */
+export function isPointInPolygon(
+  point: RoiPoint,
+  polygon: readonly RoiPoint[],
+): boolean {
+  if (polygon.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i].x;
+    const yi = polygon[i].y;
+    const xj = polygon[j].x;
+    const yj = polygon[j].y;
+    const intersect =
+      yi > point.y !== yj > point.y &&
+      point.x < ((xj - xi) * (point.y - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Returns true if point lies inside ANY of the provided polygons.
+ */
+export function isPointInAnyPolygon(
+  point: RoiPoint,
+  polygons: readonly (readonly RoiPoint[])[],
+): boolean {
+  for (const poly of polygons) {
+    if (poly.length >= 3 && isPointInPolygon(point, poly)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Computes motion activity level (0..100) specifically inside the active ROI polygons
+ * using the motion heatmap grid.
+ */
+export function computeRoiMotionLevel(
+  heatmap: MotionHeatmapGrid | null | undefined,
+  polygons: readonly (readonly RoiPoint[])[],
+  fallbackMotionLevel: number = 0,
+): number {
+  const activePolys = polygons.filter((p) => p.length >= 3);
+  if (activePolys.length === 0) {
+    return fallbackMotionLevel;
+  }
+  if (!heatmap || heatmap.cols <= 0 || heatmap.rows <= 0 || !heatmap.bins) {
+    return fallbackMotionLevel;
+  }
+
+  let maxInside = 0;
+  let sumInside = 0;
+  let countInside = 0;
+
+  const cols = heatmap.cols;
+  const rows = heatmap.rows;
+  const bins = heatmap.bins;
+
+  for (let r = 0; r < rows; r++) {
+    const cy = (r + 0.5) / rows;
+    for (let c = 0; c < cols; c++) {
+      const cx = (c + 0.5) / cols;
+      if (isPointInAnyPolygon({ x: cx, y: cy }, activePolys)) {
+        const val = bins[r * cols + c] || 0;
+        if (val > maxInside) maxInside = val;
+        sumInside += val;
+        countInside++;
+      }
+    }
+  }
+
+  if (countInside === 0) return 0;
+  // Scaled 0..100 motion level in ROI
+  const maxScaled = Math.min(100, Math.round((maxInside / 255) * 100));
+  const avgScaled = Math.min(100, Math.round((sumInside / countInside / 255) * 100 * 2));
+  return Math.max(maxScaled, avgScaled);
+}
+
+/**
+ * Keeps only detection boxes whose center lies inside any active ROI polygon.
+ */
+export function filterDetectionsByRoi(
+  detections: readonly FilteredDetectionBox[],
+  polygons: readonly (readonly RoiPoint[])[],
+  frameWidth: number,
+  frameHeight: number,
+): FilteredDetectionBox[] {
+  const activePolys = polygons.filter((p) => p.length >= 3);
+  if (activePolys.length === 0 || frameWidth <= 0 || frameHeight <= 0) {
+    return [...detections];
+  }
+  return detections.filter((det) => {
+    const cx = (det.x1 + det.x2) / 2 / frameWidth;
+    const cy = (det.y1 + det.y2) / 2 / frameHeight;
+    return isPointInAnyPolygon({ x: cx, y: cy }, activePolys);
+  });
 }
 
 export const ZOOM_PRESETS = [1, 1.5, 2] as const;
@@ -67,8 +177,10 @@ export function evaluateNurseryAlert(input: AlertEvaluationInput): NurseryEvent 
     return {
       id: `motion-${input.nowMs}`,
       kind: 'motion',
-      label: 'Movement spike',
-      valueText: `${Math.round(input.motionLevel)}% motion`,
+      label: input.isRoiActive ? 'Zone movement detected' : 'Movement spike',
+      valueText: input.isRoiActive
+        ? `${Math.round(input.motionLevel)}% in zone`
+        : `${Math.round(input.motionLevel)}% motion`,
       timestamp: input.nowMs,
     };
   }
