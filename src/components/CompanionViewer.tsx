@@ -19,6 +19,7 @@ import {
   SlidersHorizontal,
   Volume2,
   VolumeX,
+  Waves,
   X,
   Gauge,
 } from 'lucide-react';
@@ -100,6 +101,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const [hudVisible, setHudVisible] = useState(true);
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
   const [showStreamStats, setShowStreamStats] = useState(false);
+  const [showActivityLog, setShowActivityLog] = useState(false);
   const [lastPersonSeenAt, setLastPersonSeenAt] = useState<number | null>(null);
   const [relativeTick, setRelativeTick] = useState(() => Date.now());
 
@@ -1861,75 +1863,134 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          <div className="rounded-[26px] bg-[#E8F8F2] border border-[#BEEAD9] p-4 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-[#165941]">Nursery sound</span>
-              <span className="font-mono-tabular font-semibold text-[#104733]">
-                {!status?.cameraRunning
-                  ? '—'
-                  : !nurseryAudioActive
-                    ? 'Off'
-                    : soundLevel >= 35
-                      ? `Loud · ${soundLevel}%`
-                      : soundLevel >= 14
-                        ? `Noticeable · ${soundLevel}%`
-                        : `Calm · ${soundLevel}%`}
+          {/* Tile 1: Room Sound (Soft Mint Pastel) */}
+          <button
+            type="button"
+            aria-pressed={status?.settings.audioEnabled !== false}
+            onClick={() => {
+              const currentEnabled = status?.settings.audioEnabled !== false;
+              if (transportKind === 'webrtc' && rtcDcRef.current?.readyState === 'open') {
+                rtcDcRef.current.send(
+                  JSON.stringify({
+                    type: 'settings:set',
+                    settings: { audioEnabled: !currentEnabled },
+                  }),
+                );
+              }
+              setAudioMuted(currentEnabled);
+            }}
+            className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] ${
+              status?.settings.audioEnabled !== false
+                ? 'bg-[#E8F8F2] border-[#BEEAD9] hover:border-[#9ADAC2] shadow-[0_8px_22px_-12px_rgba(31,122,92,0.2)]'
+                : 'bg-[#F1F5FB] border-[#DCE6F2] hover:bg-[#E9F0F9]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`text-xs font-semibold ${
+                  status?.settings.audioEnabled !== false ? 'text-[#1D6B51]' : 'text-[#566885]'
+                }`}
+              >
+                Room sound
+              </span>
+              <span
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  status?.settings.audioEnabled !== false
+                    ? 'bg-white/90 text-[#289671]'
+                    : 'bg-white/80 text-[#7586A3]'
+                }`}
+              >
+                {status?.settings.audioEnabled !== false ? (
+                  <Volume2 className="w-4 h-4" />
+                ) : (
+                  <VolumeX className="w-4 h-4" />
+                )}
               </span>
             </div>
-            <div
-              role="meter"
-              aria-label="Nursery sound level"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={status?.cameraRunning && nurseryAudioActive ? soundLevel : 0}
-              className="h-2.5 w-full rounded-full bg-white/85 overflow-hidden"
+            <p
+              className={`font-display text-xl font-extrabold tabular-nums ${
+                status?.settings.audioEnabled !== false ? 'text-[#144D3A]' : 'text-[#566885]'
+              }`}
             >
-              <div
-                className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
-                  soundLevel >= 35
-                    ? 'bg-[#E58A3C]'
+              {!status?.cameraRunning
+                ? '—'
+                : status?.settings.audioEnabled === false
+                  ? 'Off'
+                  : soundLevel >= 35
+                    ? `Loud · ${soundLevel}%`
                     : soundLevel >= 14
-                      ? 'bg-[#38AC84]'
-                      : 'bg-[#56C29C]'
-                }`}
-                style={{ transform: `scaleX(${soundFillRatio})` }}
-              />
+                      ? `Noticeable · ${soundLevel}%`
+                      : `Calm · ${soundLevel}%`}
+            </p>
+            <div className="space-y-1.5">
+              <div className="h-1.5 w-full rounded-full bg-white/80 overflow-hidden">
+                <div
+                  className="h-full w-full origin-left rounded-full bg-[#38AC84] transition-transform duration-150"
+                  style={{ transform: `scaleX(${soundFillRatio})` }}
+                />
+              </div>
+              <p className="text-[11px] text-[#566885]">
+                {status?.settings.audioEnabled !== false ? 'Tap to mute' : 'Tap to enable'}
+              </p>
             </div>
-          </div>
+          </button>
 
-          <div className="rounded-[26px] bg-[#F2EDFD] border border-[#D9CCF5] p-4 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-[#4A3882]">Crib motion</span>
-              <span className="font-mono-tabular font-semibold text-[#352663]">
-                {!status?.cameraRunning
-                  ? '—'
-                  : motionLevel >= 25
-                    ? `Active · ${motionLevel}%`
-                    : motionLevel >= 8
-                      ? `Stirring · ${motionLevel}%`
-                      : `Still · ${motionLevel}%`}
+          {/* Tile 2: Crib Motion (Soft Lavender Pastel) */}
+          <button
+            type="button"
+            aria-pressed={showHeatmap}
+            onClick={() => setShowHeatmap((v) => !v)}
+            className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] ${
+              showHeatmap
+                ? 'bg-[#F2EDFD] border-[#D9CCF5] hover:border-[#C2B0ED] shadow-[0_8px_22px_-12px_rgba(92,66,166,0.2)]'
+                : 'bg-[#F1F5FB] border-[#DCE6F2] hover:bg-[#E9F0F9]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`text-xs font-semibold ${
+                  showHeatmap ? 'text-[#523B91]' : 'text-[#566885]'
+                }`}
+              >
+                Crib motion
+              </span>
+              <span
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  showHeatmap
+                    ? 'bg-white/90 text-[#6F52B8]'
+                    : 'bg-white/80 text-[#7586A3]'
+                }`}
+              >
+                <Waves className="w-4 h-4" />
               </span>
             </div>
-            <div
-              role="meter"
-              aria-label="Nursery motion level"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={status?.cameraRunning ? motionLevel : 0}
-              className="h-2.5 w-full rounded-full bg-white/85 overflow-hidden"
+            <p
+              className={`font-display text-xl font-extrabold tabular-nums ${
+                showHeatmap ? 'text-[#3A286B]' : 'text-[#566885]'
+              }`}
             >
-              <div
-                className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
-                  motionLevel >= 25
-                    ? 'bg-[#E58A3C]'
-                    : motionLevel >= 8
-                      ? 'bg-[#866BD1]'
-                      : 'bg-[#9F87E0]'
-                }`}
-                style={{ transform: `scaleX(${motionFillRatio})` }}
-              />
+              {!status?.cameraRunning
+                ? '—'
+                : motionLevel >= 25
+                  ? `Active · ${motionLevel}%`
+                  : motionLevel >= 8
+                    ? `Stirring · ${motionLevel}%`
+                    : `Still · ${motionLevel}%`}
+            </p>
+            <div className="space-y-1.5">
+              <div className="h-1.5 w-full rounded-full bg-white/80 overflow-hidden">
+                <div
+                  className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
+                    motionLevel >= 25 ? 'bg-[#E58A3C]' : 'bg-[#866BD1]'
+                  }`}
+                  style={{ transform: `scaleX(${motionFillRatio})` }}
+                />
+              </div>
+              <p className="text-[11px] text-[#566885]">
+                {showHeatmap ? 'Heatmap on · tap to toggle' : 'Tap to show heatmap'}
+              </p>
             </div>
-          </div>
+          </button>
         </div>
 
         {showStreamStats && (
@@ -2113,13 +2174,16 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         </div>
       </div>
 
-      {activityLog.length > 0 && (
-        <section
-          aria-label="Recent nursery activity"
-          className="rounded-[28px] bg-white border border-[#DCEAF8] shadow-[0_12px_32px_-12px_rgba(30,74,122,0.08)] px-5 py-4 space-y-2.5"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-sm font-bold text-[#1D2B44]">Recent nursery activity</h2>
+      <div className="space-y-2">
+        <div className="flex items-center justify-between px-1">
+          <button
+            type="button"
+            onClick={() => setShowActivityLog((v) => !v)}
+            className="text-xs font-semibold text-[#566885] hover:text-[#1D2B44] flex items-center gap-1.5 cursor-pointer min-h-[38px]"
+          >
+            <span>{showActivityLog ? 'Hide recent activity' : `Show recent activity (${activityLog.length})`}</span>
+          </button>
+          {showActivityLog && activityLog.length > 0 && (
             <button
               type="button"
               onClick={() => setActivityLog([])}
@@ -2127,22 +2191,34 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             >
               Clear
             </button>
-          </div>
-          <div className="divide-y divide-[#EDF3FA]">
-            {activityLog.map((item) => (
-              <div
-                key={item.id}
-                className="py-2 flex items-center justify-between gap-3 text-xs font-mono-tabular"
-              >
-                <span className="text-[#1D2B44] font-sans font-medium">{item.label}</span>
-                <span className="text-[#566885] shrink-0">
-                  {item.valueText} · {formatClockTime(item.timestamp)}
-                </span>
+          )}
+        </div>
+
+        {showActivityLog && (
+          <section
+            aria-label="Recent nursery activity"
+            className="rounded-[28px] bg-white border border-[#DCEAF8] shadow-[0_12px_32px_-12px_rgba(30,74,122,0.08)] px-5 py-4 space-y-2.5 animate-fadeIn"
+          >
+            {activityLog.length === 0 ? (
+              <p className="text-xs text-[#7586A3] py-1">No recent nursery events recorded yet.</p>
+            ) : (
+              <div className="divide-y divide-[#EDF3FA]">
+                {activityLog.map((item) => (
+                  <div
+                    key={item.id}
+                    className="py-2 flex items-center justify-between gap-3 text-xs font-mono-tabular"
+                  >
+                    <span className="text-[#1D2B44] font-sans font-medium">{item.label}</span>
+                    <span className="text-[#566885] shrink-0">
+                      {item.valueText} · {formatClockTime(item.timestamp)}
+                    </span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+            )}
+          </section>
+        )}
+      </div>
 
       {(streamError || talkError) && (
         <div role="status" className="rounded-2xl border border-[#F5D3BA] bg-[#FFF1E6] p-3.5 text-xs text-[#7A4414]">
