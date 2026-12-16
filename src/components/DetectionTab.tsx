@@ -8,6 +8,7 @@ import {
   type ResolutionPreset,
 } from '../shared/coco';
 import type { MonitorController } from '../hooks/useMonitorController';
+import { OfflineDownloadCard } from './OfflineInstallUI';
 
 interface DetectionTabProps {
   controller: MonitorController;
@@ -22,11 +23,11 @@ export const DetectionTab: React.FC<DetectionTabProps> = ({ controller }) => {
     <div className="max-w-3xl mx-auto space-y-6">
       <div>
         <h1 className="font-display text-2xl sm:text-[26px] font-extrabold tracking-tight text-[#232946]">
-          Person Detection &amp; Heat Map
+          Settings
         </h1>
         <p className="text-xs sm:text-sm text-[#5D647B] mt-1">
-          Configure person-only detection and nursery motion heat map overlays. Settings save
-          locally and apply to paired viewers.
+          Configure person detection, motion heat map sensitivity, camera quality, and offline
+          storage.
         </p>
       </div>
 
@@ -349,6 +350,8 @@ export const DetectionTab: React.FC<DetectionTabProps> = ({ controller }) => {
           </div>
         </section>
       </div>
+
+      <OfflineDownloadCard />
     </div>
   );
 };

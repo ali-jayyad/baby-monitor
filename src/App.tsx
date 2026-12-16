@@ -8,7 +8,7 @@ import { CompanionViewer } from './components/CompanionViewer';
 import { OfflineIndicator } from './components/OfflineInstallUI';
 import { withAppBase } from './shared/basePath';
 
-type PhoneTab = 'monitor' | 'detection' | 'companion';
+type PhoneTab = 'monitor' | 'settings' | 'companion';
 
 function initialViewMode(): 'phone' | 'companion' {
   if (typeof window === 'undefined') return 'phone';
@@ -53,7 +53,6 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
             {(
               [
                 { id: 'monitor', label: 'Monitor' },
-                { id: 'detection', label: 'Detection' },
                 { id: 'companion', label: 'Companion' },
               ] as const
             ).map((item) => (
@@ -76,6 +75,17 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
               className="px-4 py-1.5 rounded-full text-[#5D647B] hover:text-[#1D5C54] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Viewer Mode
+            </button>
+            <button
+              type="button"
+              onClick={() => switchTab('settings')}
+              className={`px-4 py-1.5 rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'settings'
+                  ? 'bg-white text-[#1D5C54] font-bold shadow-[0_2px_8px_-2px_rgba(35,41,70,0.12)]'
+                  : 'text-[#5D647B] hover:text-[#232946]'
+              }`}
+            >
+              Settings
             </button>
           </nav>
 
@@ -106,11 +116,10 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
         {activeTab === 'monitor' && (
           <MonitorTab
             controller={controller}
-            onGoToDetection={() => switchTab('detection')}
             onGoToCompanion={() => switchTab('companion')}
           />
         )}
-        {activeTab === 'detection' && <DetectionTab controller={controller} />}
+        {activeTab === 'settings' && <DetectionTab controller={controller} />}
         {activeTab === 'companion' && <CompanionTab controller={controller} />}
       </main>
 
@@ -142,26 +151,6 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
 
           <button
             type="button"
-            onClick={() => switchTab('detection')}
-            aria-current={activeTab === 'detection' ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center min-h-[44px] rounded-2xl transition-colors cursor-pointer ${
-              activeTab === 'detection'
-                ? 'text-[#1D5C54] font-bold'
-                : 'text-[#737A91] hover:text-[#232946]'
-            }`}
-          >
-            <span
-              className={`px-3.5 py-1 rounded-full transition-colors ${
-                activeTab === 'detection' ? 'bg-[#E7F4F0]' : ''
-              }`}
-            >
-              <SlidersHorizontal className="w-4.5 h-4.5" />
-            </span>
-            <span className="text-[11px] mt-0.5">Detection</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => switchTab('companion')}
             aria-current={activeTab === 'companion' ? 'page' : undefined}
             className={`flex flex-col items-center justify-center min-h-[44px] rounded-2xl transition-colors cursor-pointer ${
@@ -189,6 +178,26 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
               <MonitorSmartphone className="w-4.5 h-4.5" />
             </span>
             <span className="text-[11px] mt-0.5">Viewer</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchTab('settings')}
+            aria-current={activeTab === 'settings' ? 'page' : undefined}
+            className={`flex flex-col items-center justify-center min-h-[44px] rounded-2xl transition-colors cursor-pointer ${
+              activeTab === 'settings'
+                ? 'text-[#1D5C54] font-bold'
+                : 'text-[#737A91] hover:text-[#232946]'
+            }`}
+          >
+            <span
+              className={`px-3.5 py-1 rounded-full transition-colors ${
+                activeTab === 'settings' ? 'bg-[#E7F4F0]' : ''
+              }`}
+            >
+              <SlidersHorizontal className="w-4.5 h-4.5" />
+            </span>
+            <span className="text-[11px] mt-0.5">Settings</span>
           </button>
         </div>
       </nav>

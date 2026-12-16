@@ -1,35 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Activity,
-  Check,
-  Copy,
   Flashlight,
   Mic,
   Moon,
   Play,
-  SlidersHorizontal,
   Square,
   Sun,
   SwitchCamera,
   UserCheck,
   Users,
   Volume2,
+  VolumeX,
   Waves,
 } from 'lucide-react';
 import type { CameraFacing } from '../shared/coco';
 import type { MonitorController } from '../hooks/useMonitorController';
 import { CanvasPreview } from './CanvasPreview';
-import { OfflineDownloadCard } from './OfflineInstallUI';
 
 interface MonitorTabProps {
   controller: MonitorController;
-  onGoToDetection: () => void;
   onGoToCompanion: () => void;
 }
 
 export const MonitorTab: React.FC<MonitorTabProps> = ({
   controller,
-  onGoToDetection,
   onGoToCompanion,
 }) => {
   const {
@@ -66,7 +60,6 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
   } = controller;
 
   const [dimmed, setDimmed] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
   const [clockText, setClockText] = useState(() =>
     new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   );
@@ -84,16 +77,6 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
     return () => window.clearInterval(id);
   }, [dimmed]);
 
-  const handleCopyCode = async () => {
-    try {
-      await navigator.clipboard.writeText(pairingState.code);
-      setCopiedCode(true);
-      window.setTimeout(() => setCopiedCode(false), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
-
   const soundFillRatio =
     cameraRunning && settings.audioEnabled && audioSupported
       ? Math.min(1, Math.max(0, soundLevel / 100))
@@ -102,6 +85,16 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
     cameraRunning && settings.motionHeatmapEnabled
       ? Math.min(1, Math.max(0, motionLevel / 100))
       : 0;
+
+  const pairedCount = pairingState.sessions.length;
+  const pairedDeviceSummary =
+    pairedCount === 0
+      ? signalConnected
+        ? 'No devices · tap to pair'
+        : 'Connecting signaling…'
+      : pairedCount === 1
+        ? `${pairingState.sessions[0].peerLabel} · active`
+        : `${pairingState.sessions[0].peerLabel} + ${pairedCount - 1} more`;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
@@ -117,7 +110,7 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
             <span className="w-1.5 h-1.5 rounded-full bg-[#4ECDC4]" aria-hidden="true" />
             <span>Monitor active</span>
             <span aria-hidden="true">·</span>
-            <span>{pairingState.sessions.length} viewer{pairingState.sessions.length === 1 ? '' : 's'}</span>
+            <span>{pairedCount} viewer{pairedCount === 1 ? '' : 's'}</span>
           </div>
 
           <div className="text-center space-y-3">
@@ -359,19 +352,49 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
         )}
       </div>
 
-      {/* Right column: Soft Pastel Nursery Cards + Controls Sheet */}
+      {/* Right column: Interactive 2x2 Nursery Status & Toggle Tiles */}
       <div className="lg:col-span-5 space-y-4">
-        {/* 2x2 Dribbble-style Pastel Nursery Telemetry Tiles */}
         <div className="grid grid-cols-2 gap-3.5">
-          {/* Tile 1: Room Sound (Soft Powder Sky) */}
-          <div className="rounded-[26px] bg-[#E9F2FB] border border-[#D4E4F5] p-4 space-y-2.5">
+          {/* Tile 1: Room Sound (Clickable toggle for nursery audio) */}
+          <button
+            type="button"
+            aria-pressed={settings.audioEnabled}
+            onClick={() =>
+              updateSettings((prev) => ({ ...prev, audioEnabled: !prev.audioEnabled }))
+            }
+            className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] ${
+              settings.audioEnabled
+                ? 'bg-[#E9F2FB] border-[#C5DCF3] hover:border-[#A4C8ED] shadow-[0_8px_22px_-12px_rgba(35,76,115,0.22)]'
+                : 'bg-[#F7F3EB] border-[#E5DDD0] hover:bg-[#F2ECE2]'
+            }`}
+          >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#234C73]">Room sound</span>
-              <span className="w-8 h-8 rounded-xl bg-white/80 text-[#2B669B] flex items-center justify-center shrink-0">
-                <Volume2 className="w-4 h-4" />
+              <span
+                className={`text-xs font-semibold ${
+                  settings.audioEnabled ? 'text-[#234C73]' : 'text-[#5D647B]'
+                }`}
+              >
+                Room sound
+              </span>
+              <span
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  settings.audioEnabled
+                    ? 'bg-white/85 text-[#2B669B]'
+                    : 'bg-white/70 text-[#737A91]'
+                }`}
+              >
+                {settings.audioEnabled ? (
+                  <Volume2 className="w-4 h-4" />
+                ) : (
+                  <VolumeX className="w-4 h-4" />
+                )}
               </span>
             </div>
-            <p className="font-display text-xl font-extrabold text-[#1D3C5C] tabular-nums">
+            <p
+              className={`font-display text-xl font-extrabold tabular-nums ${
+                settings.audioEnabled ? 'text-[#1D3C5C]' : 'text-[#5D647B]'
+              }`}
+            >
               {!settings.audioEnabled
                 ? 'Off'
                 : !cameraRunning
@@ -380,23 +403,58 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
                     ? `${soundLevel}%`
                     : 'No mic'}
             </p>
-            <div className="h-1.5 w-full rounded-full bg-white/75 overflow-hidden">
-              <div
-                className="h-full w-full origin-left rounded-full bg-[#4A8BC2] transition-transform duration-150"
-                style={{ transform: `scaleX(${soundFillRatio})` }}
-              />
+            <div className="space-y-1.5">
+              <div className="h-1.5 w-full rounded-full bg-white/75 overflow-hidden">
+                <div
+                  className="h-full w-full origin-left rounded-full bg-[#4A8BC2] transition-transform duration-150"
+                  style={{ transform: `scaleX(${soundFillRatio})` }}
+                />
+              </div>
+              <p className="text-[11px] text-[#5D647B]">
+                {settings.audioEnabled ? 'Tap to mute' : 'Tap to enable'}
+              </p>
             </div>
-          </div>
+          </button>
 
-          {/* Tile 2: Crib Motion (Soft Lavender) */}
-          <div className="rounded-[26px] bg-[#EFEAF8] border border-[#DFD6F0] p-4 space-y-2.5">
+          {/* Tile 2: Crib Motion (Clickable toggle for motion heat map) */}
+          <button
+            type="button"
+            aria-pressed={settings.motionHeatmapEnabled}
+            onClick={() =>
+              updateSettings((prev) => ({
+                ...prev,
+                motionHeatmapEnabled: !prev.motionHeatmapEnabled,
+              }))
+            }
+            className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] ${
+              settings.motionHeatmapEnabled
+                ? 'bg-[#EFEAF8] border-[#D3C7EC] hover:border-[#BBA9E4] shadow-[0_8px_22px_-12px_rgba(69,56,117,0.22)]'
+                : 'bg-[#F7F3EB] border-[#E5DDD0] hover:bg-[#F2ECE2]'
+            }`}
+          >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#453875]">Crib motion</span>
-              <span className="w-8 h-8 rounded-xl bg-white/80 text-[#5B4899] flex items-center justify-center shrink-0">
+              <span
+                className={`text-xs font-semibold ${
+                  settings.motionHeatmapEnabled ? 'text-[#453875]' : 'text-[#5D647B]'
+                }`}
+              >
+                Crib motion
+              </span>
+              <span
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  settings.motionHeatmapEnabled
+                    ? 'bg-white/85 text-[#5B4899]'
+                    : 'bg-white/70 text-[#737A91]'
+                }`}
+              >
                 <Waves className="w-4 h-4" />
               </span>
             </div>
-            <p className="font-display text-xl font-extrabold text-[#33275C] tabular-nums">
+            <p
+              className={`font-display text-xl font-extrabold tabular-nums ${
+                settings.motionHeatmapEnabled ? 'text-[#33275C]' : 'text-[#5D647B]'
+              }`}
+            >
               {!settings.motionHeatmapEnabled
                 ? 'Off'
                 : !cameraRunning
@@ -405,145 +463,103 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
                     ? 'Calm'
                     : `${motionLevel}%`}
             </p>
-            <div className="h-1.5 w-full rounded-full bg-white/75 overflow-hidden">
-              <div
-                className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
-                  motionLevel >= 20 ? 'bg-[#D9822B]' : 'bg-[#7A63B8]'
-                }`}
-                style={{ transform: `scaleX(${motionFillRatio})` }}
-              />
+            <div className="space-y-1.5">
+              <div className="h-1.5 w-full rounded-full bg-white/75 overflow-hidden">
+                <div
+                  className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
+                    motionLevel >= 20 ? 'bg-[#D9822B]' : 'bg-[#7A63B8]'
+                  }`}
+                  style={{ transform: `scaleX(${motionFillRatio})` }}
+                />
+              </div>
+              <p className="text-[11px] text-[#5D647B]">
+                {settings.motionHeatmapEnabled ? 'Tap to turn off' : 'Tap to enable'}
+              </p>
             </div>
-          </div>
+          </button>
 
-          {/* Tile 3: Nursery Presence (Soft Mint Sage) */}
-          <div className="rounded-[26px] bg-[#E7F4F0] border border-[#CBE5DD] p-4 space-y-1.5">
+          {/* Tile 3: Presence (Clickable toggle for person detection) */}
+          <button
+            type="button"
+            aria-pressed={settings.detectionEnabled}
+            onClick={() =>
+              updateSettings((prev) => ({
+                ...prev,
+                detectionEnabled: !prev.detectionEnabled,
+              }))
+            }
+            className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2 transition-all cursor-pointer active:scale-[0.98] ${
+              settings.detectionEnabled
+                ? 'bg-[#E7F4F0] border-[#BBE0D5] hover:border-[#97CFC0] shadow-[0_8px_22px_-12px_rgba(23,78,70,0.22)]'
+                : 'bg-[#F7F3EB] border-[#E5DDD0] hover:bg-[#F2ECE2]'
+            }`}
+          >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#174E46]">Presence</span>
-              <span className="w-8 h-8 rounded-xl bg-white/80 text-[#2D7D71] flex items-center justify-center shrink-0">
+              <span
+                className={`text-xs font-semibold ${
+                  settings.detectionEnabled ? 'text-[#174E46]' : 'text-[#5D647B]'
+                }`}
+              >
+                Presence
+              </span>
+              <span
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  settings.detectionEnabled
+                    ? 'bg-white/85 text-[#2D7D71]'
+                    : 'bg-white/70 text-[#737A91]'
+                }`}
+              >
                 <UserCheck className="w-4 h-4" />
               </span>
             </div>
-            <p className="font-display text-xl font-extrabold text-[#123D37] tabular-nums">
+            <p
+              className={`font-display text-xl font-extrabold tabular-nums ${
+                settings.detectionEnabled ? 'text-[#123D37]' : 'text-[#5D647B]'
+              }`}
+            >
               {!settings.detectionEnabled
-                ? 'Video only'
+                ? 'Off'
                 : !cameraRunning
                   ? 'Ready'
                   : filteredDetections.length > 0
                     ? `${filteredDetections.length} ${filteredDetections.length === 1 ? 'person' : 'people'}`
                     : 'Clear'}
             </p>
-            <p className="text-[11px] text-[#2F685F] tabular-nums">
+            <p className="text-[11px] text-[#5D647B] tabular-nums">
               {settings.detectionEnabled
-                ? `Min ${Math.round(settings.minConfidence * 100)}% confidence`
-                : 'AI detection paused'}
+                ? `Min ${Math.round(settings.minConfidence * 100)}% · tap to pause`
+                : 'Video only · tap to enable'}
             </p>
-          </div>
+          </button>
 
-          {/* Tile 4: Companion Pairing Code (Soft Warm Apricot) */}
-          <div className="rounded-[26px] bg-[#FDF0E4] border border-[#F2D9C2] p-4 space-y-1.5">
+          {/* Tile 4: Paired Devices & Status (Opens Companion pairing screen) */}
+          <button
+            type="button"
+            onClick={onGoToCompanion}
+            className="text-left rounded-[26px] bg-[#FDF0E4] border border-[#F0D1B4] hover:border-[#E5B890] p-4.5 sm:p-5 space-y-2 transition-all cursor-pointer active:scale-[0.98] shadow-[0_8px_22px_-12px_rgba(122,68,20,0.2)]"
+          >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#7A4414]">Pair code</span>
-              <button
-                type="button"
-                onClick={() => void handleCopyCode()}
-                aria-label="Copy pairing code"
-                className="w-8 h-8 rounded-xl bg-white/85 hover:bg-white text-[#8C4E18] flex items-center justify-center transition-colors cursor-pointer shrink-0"
-              >
-                {copiedCode ? <Check className="w-4 h-4 text-[#2D7D71]" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
+              <span className="text-xs font-semibold text-[#7A4414]">Paired devices</span>
+              <span className="w-8 h-8 rounded-xl bg-white/85 text-[#8C4E18] flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4" />
+              </span>
             </div>
-            <p className="font-mono-tabular text-xl font-bold tracking-[0.14em] text-[#5C310C]">
-              {pairingState.code}
+            <p className="font-display text-xl font-extrabold text-[#5C310C] tabular-nums">
+              {pairedCount === 0
+                ? signalConnected
+                  ? 'Ready'
+                  : 'Syncing…'
+                : `${pairedCount} active`}
             </p>
-            <p className="text-[11px] text-[#855122] tabular-nums">
-              {pairingState.sessions.length} viewer{pairingState.sessions.length === 1 ? '' : 's'}
-              {' · '}
-              {signalConnected ? 'Ready' : 'Connecting…'}
-            </p>
-          </div>
+            <p className="text-[11px] text-[#855122] truncate">{pairedDeviceSummary}</p>
+          </button>
         </div>
 
-        {/* Soft White Nursery Controls Sheet */}
-        <div className="rounded-[28px] bg-white border border-[#EAE3D8] shadow-[0_12px_32px_-12px_rgba(35,41,70,0.08)] divide-y divide-[#F3EDE3]">
-          {/* Section 1: Overlays & Quick Actions */}
-          <section className="p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-base font-bold text-[#232946]">Smart overlays</h2>
-                <p className="text-xs text-[#5D647B] mt-0.5 tabular-nums">
-                  Tune sensitivity, camera quality, or pair another screen.
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={onGoToDetection}
-                  className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#F3EEE5] hover:bg-[#E9E2D5] text-xs font-semibold text-[#232946] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#5D647B]" />
-                  Tune
-                </button>
-                <button
-                  type="button"
-                  onClick={onGoToCompanion}
-                  className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#E7F4F0] hover:bg-[#D7ECE6] text-xs font-semibold text-[#174E46] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Users className="w-3.5 h-3.5" />
-                  Pair
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Baby monitor overlays">
-              <button
-                type="button"
-                aria-pressed={settings.detectionEnabled}
-                onClick={() =>
-                  updateSettings((prev) => ({
-                    ...prev,
-                    detectionEnabled: !prev.detectionEnabled,
-                  }))
-                }
-                className={`min-h-[44px] px-4 py-2 rounded-full text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  settings.detectionEnabled
-                    ? 'bg-[#E7F4F0] border-[#B6DBD1] text-[#14453E]'
-                    : 'bg-white border-[#E4DDD0] text-[#5D647B] hover:text-[#232946]'
-                }`}
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                <span>Person detection</span>
-              </button>
-
-              <button
-                type="button"
-                aria-pressed={settings.motionHeatmapEnabled}
-                onClick={() =>
-                  updateSettings((prev) => ({
-                    ...prev,
-                    motionHeatmapEnabled: !prev.motionHeatmapEnabled,
-                  }))
-                }
-                className={`min-h-[44px] px-4 py-2 rounded-full text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  settings.motionHeatmapEnabled
-                    ? 'bg-[#EFEAF8] border-[#CFC3EC] text-[#3D326B]'
-                    : 'bg-white border-[#E4DDD0] text-[#5D647B] hover:text-[#232946]'
-                }`}
-              >
-                <Activity className="w-3.5 h-3.5" />
-                <span>Motion heat map</span>
-              </button>
-            </div>
-
-            {pairingError && (
-              <p role="alert" className="text-xs text-[#952C2C] bg-[#FDF1F1] border border-[#F1C5C5] rounded-2xl p-3">
-                {pairingError}
-              </p>
-            )}
-          </section>
-
-          {/* Section 2: Offline Storage */}
-          <OfflineDownloadCard embeddedInSheet />
-        </div>
+        {pairingError && (
+          <p role="alert" className="text-xs text-[#952C2C] bg-[#FDF1F1] border border-[#F1C5C5] rounded-2xl p-3.5">
+            {pairingError}
+          </p>
+        )}
       </div>
     </div>
   );

@@ -367,7 +367,7 @@ export const OfflineDownloadCard: React.FC<{ embeddedInSheet?: boolean }> = ({
       className={
         embeddedInSheet
           ? 'p-5 sm:p-6 space-y-3'
-          : 'rounded-[28px] bg-white border border-[#EAE3D8] shadow-[0_12px_32px_-12px_rgba(35,41,70,0.08)] p-5 sm:p-6 space-y-3'
+          : 'rounded-[30px] bg-white border border-[#EAE3D8] shadow-[0_12px_32px_-12px_rgba(35,41,70,0.08)] p-5 sm:p-7 space-y-3'
       }
     >
       <div className="flex items-start justify-between gap-3">
