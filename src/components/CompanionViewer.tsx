@@ -1835,7 +1835,10 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-2 text-xs">
-            <span className={`w-2 h-2 rounded-full ${activityDotColor}`} aria-hidden="true" />
+            <span className="relative flex w-2 h-2">
+              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${activityDotColor}`} />
+              <span className={`relative inline-flex rounded-full w-2 h-2 ${activityDotColor}`} />
+            </span>
             <span className={`font-semibold ${activityToneText}`}>{nurseryActivity.label}</span>
             <span className="text-[#C7D7EC]" aria-hidden="true">·</span>
             <span className="text-[#566885]">

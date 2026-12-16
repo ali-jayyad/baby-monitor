@@ -68,8 +68,13 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
     if (!cameraRunning) setDimmed(false);
   }, [cameraRunning]);
 
+  const [ultraPowerSaver, setUltraPowerSaver] = useState(false);
+
   useEffect(() => {
-    if (!dimmed) return;
+    if (!dimmed) {
+      setUltraPowerSaver(false);
+      return;
+    }
     const updateClock = () =>
       setClockText(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     updateClock();
@@ -104,30 +109,49 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Bedside dimmed screen"
-          className="fixed inset-0 z-50 bg-[#0E1220] text-[#8E96B0] flex flex-col items-center justify-between px-6 py-12 select-none"
+          className={`fixed inset-0 z-50 transition-colors duration-300 flex flex-col items-center justify-between px-6 py-12 select-none ${
+            ultraPowerSaver ? 'bg-black text-[#555C6E]' : 'bg-[#0E1220] text-[#8E96B0]'
+          }`}
         >
-          <div className="text-xs font-mono-tabular tracking-wide text-[#6F82A6] flex items-center gap-2">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#7AC4FF]" aria-hidden="true" />
-            <span>Monitor active</span>
-            <span aria-hidden="true">·</span>
-            <span>{pairedCount} viewer{pairedCount === 1 ? '' : 's'}</span>
+          <div className="w-full max-w-sm flex items-center justify-between text-xs font-mono-tabular tracking-wide">
+            <div className="flex items-center gap-2">
+              <span className={`w-1.5 h-1.5 rounded-full ${ultraPowerSaver ? 'bg-[#335577]' : 'bg-[#7AC4FF]'}`} aria-hidden="true" />
+              <span>{ultraPowerSaver ? 'Ultra power saver' : 'Monitor active'}</span>
+              <span aria-hidden="true">·</span>
+              <span>{pairedCount} viewer{pairedCount === 1 ? '' : 's'}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUltraPowerSaver((v) => !v)}
+              className={`px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                ultraPowerSaver
+                  ? 'bg-[#111622] border-[#222E44] text-[#7AC4FF]'
+                  : 'bg-black/30 border-white/10 text-white/70 hover:text-white'
+              }`}
+            >
+              {ultraPowerSaver ? 'Normal Dim' : 'Ultra Black'}
+            </button>
           </div>
 
           <div className="text-center space-y-3">
-            <p className="font-display text-5xl sm:text-6xl font-bold tracking-tight text-[#B5C6E3] tabular-nums">
+            <p className={`font-display text-5xl sm:text-6xl font-bold tracking-tight tabular-nums ${
+              ultraPowerSaver ? 'text-[#3A4A66] font-mono' : 'text-[#B5C6E3]'
+            }`}>
               {clockText}
             </p>
-            <p className="text-xs font-mono-tabular text-[#6F82A6]">
-              Motion {settings.motionHeatmapEnabled ? `${motionLevel}%` : 'Off'}
-              <span className="mx-2" aria-hidden="true">·</span>
-              Sound {settings.audioEnabled && audioSupported ? `${soundLevel}%` : 'Off'}
-              {settings.detectionEnabled && (
-                <>
-                  <span className="mx-2" aria-hidden="true">·</span>
-                  {filteredDetections.length} {filteredDetections.length === 1 ? 'person' : 'people'}
-                </>
-              )}
-            </p>
+            {!ultraPowerSaver && (
+              <p className="text-xs font-mono-tabular text-[#6F82A6]">
+                Motion {settings.motionHeatmapEnabled ? `${motionLevel}%` : 'Off'}
+                <span className="mx-2" aria-hidden="true">·</span>
+                Sound {settings.audioEnabled && audioSupported ? `${soundLevel}%` : 'Off'}
+                {settings.detectionEnabled && (
+                  <>
+                    <span className="mx-2" aria-hidden="true">·</span>
+                    {filteredDetections.length} {filteredDetections.length === 1 ? 'person' : 'people'}
+                  </>
+                )}
+              </p>
+            )}
             {viewerTalking && (
               <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F4B860]">
                 <Mic className="w-3.5 h-3.5" />
@@ -139,7 +163,11 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
           <button
             type="button"
             onClick={() => setDimmed(false)}
-            className="min-h-[48px] px-6 py-3 rounded-full bg-[#1C263D] border border-[#2F3E61] hover:bg-[#24324F] text-[#DCE7FA] text-sm font-semibold flex items-center gap-2 cursor-pointer transition-colors"
+            className={`min-h-[48px] px-6 py-3 rounded-full border text-sm font-semibold flex items-center gap-2 cursor-pointer transition-colors ${
+              ultraPowerSaver
+                ? 'bg-black border-[#222E44] text-[#88AACC] hover:bg-[#111622]'
+                : 'bg-[#1C263D] border-[#2F3E61] hover:bg-[#24324F] text-[#DCE7FA]'
+            }`}
           >
             <Sun className="w-4 h-4" />
             Wake screen
@@ -166,8 +194,13 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
               </span>
             )}
             <span className="flex items-center gap-1.5">
-              {cameraRunning && (
-                <span className="w-2 h-2 rounded-full bg-[#49A0E8]" aria-hidden="true" />
+              {cameraRunning ? (
+                <span className="relative flex w-2 h-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#49A0E8] opacity-75" />
+                  <span className="relative inline-flex rounded-full w-2 h-2 bg-[#49A0E8]" />
+                </span>
+              ) : (
+                <span className="w-2 h-2 rounded-full bg-[#7586A3]" />
               )}
               <span className={cameraRunning ? 'text-[#1B639E] font-bold' : 'text-[#7586A3]'}>
                 {cameraRunning ? 'LIVE' : 'STANDBY'}
@@ -187,47 +220,7 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
           data-testid="monitor-canvas"
         />
 
-        {/* Unboxed inline live telemetry */}
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1.5 text-xs text-[#566885] font-mono-tabular">
-          <span>
-            Video <strong className="text-[#1D2B44] font-semibold">{videoFps}</strong> fps
-          </span>
-          <span aria-hidden="true" className="text-[#C7D6EA]">·</span>
-          <span>
-            Det <strong className="text-[#1D2B44] font-semibold">{detectionFps}</strong> /s
-          </span>
-          <span aria-hidden="true" className="text-[#C7D6EA]">·</span>
-          <span>
-            Latency{' '}
-            <strong className="text-[#1D2B44] font-semibold">
-              {inferenceMs !== null ? `${inferenceMs} ms` : '—'}
-            </strong>
-          </span>
-          <span aria-hidden="true" className="text-[#C7D6EA]">·</span>
-          <span>
-            Model{' '}
-            <strong className="text-[#1D2B44] font-semibold">
-              {!settings.detectionEnabled
-                ? 'Bypassed'
-                : modelState === 'loading'
-                  ? 'Loading…'
-                  : modelState === 'ready'
-                    ? accelerator
-                    : modelState === 'error'
-                      ? 'Unavailable'
-                      : 'Idle'}
-            </strong>
-          </span>
-          {cameraRunning && settings.detectionEnabled && (
-            <>
-              <span aria-hidden="true" className="text-[#C7D6EA]">·</span>
-              <span className="text-[#1B639E] font-semibold">
-                {filteredDetections.length}{' '}
-                {filteredDetections.length === 1 ? 'person' : 'people'}
-              </span>
-            </>
-          )}
-        </div>
+
 
         {/* Plush Nursery Action Bar */}
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
