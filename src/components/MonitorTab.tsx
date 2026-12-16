@@ -13,6 +13,8 @@ import {
   SwitchCamera,
   UserCheck,
   Users,
+  Volume2,
+  Waves,
 } from 'lucide-react';
 import type { CameraFacing } from '../shared/coco';
 import type { MonitorController } from '../hooks/useMonitorController';
@@ -92,6 +94,15 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
     }
   };
 
+  const soundFillRatio =
+    cameraRunning && settings.audioEnabled && audioSupported
+      ? Math.min(1, Math.max(0, soundLevel / 100))
+      : 0;
+  const motionFillRatio =
+    cameraRunning && settings.motionHeatmapEnabled
+      ? Math.min(1, Math.max(0, motionLevel / 100))
+      : 0;
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
       {dimmed && cameraRunning && (
@@ -100,20 +111,20 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Bedside dimmed screen"
-          className="fixed inset-0 z-50 bg-[#0B100F] text-[#7D8C88] flex flex-col items-center justify-between px-6 py-12 select-none"
+          className="fixed inset-0 z-50 bg-[#0E1220] text-[#8E96B0] flex flex-col items-center justify-between px-6 py-12 select-none"
         >
-          <div className="text-xs font-mono-tabular tracking-wide text-[#5B6966] flex items-center gap-2">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#289288]" aria-hidden="true" />
+          <div className="text-xs font-mono-tabular tracking-wide text-[#6A728D] flex items-center gap-2">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#4ECDC4]" aria-hidden="true" />
             <span>Monitor active</span>
             <span aria-hidden="true">·</span>
             <span>{pairingState.sessions.length} viewer{pairingState.sessions.length === 1 ? '' : 's'}</span>
           </div>
 
           <div className="text-center space-y-3">
-            <p className="text-5xl sm:text-6xl font-mono-tabular font-semibold tracking-tight text-[#859490]">
+            <p className="font-display text-5xl sm:text-6xl font-bold tracking-tight text-[#A5AEC9] tabular-nums">
               {clockText}
             </p>
-            <p className="text-xs font-mono-tabular text-[#5B6966]">
+            <p className="text-xs font-mono-tabular text-[#6A728D]">
               Motion {settings.motionHeatmapEnabled ? `${motionLevel}%` : 'Off'}
               <span className="mx-2" aria-hidden="true">·</span>
               Sound {settings.audioEnabled && audioSupported ? `${soundLevel}%` : 'Off'}
@@ -125,7 +136,7 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
               )}
             </p>
             {viewerTalking && (
-              <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[#E2A453]">
+              <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F4B860]">
                 <Mic className="w-3.5 h-3.5" />
                 <span>Viewer speaking</span>
               </p>
@@ -135,7 +146,7 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
           <button
             type="button"
             onClick={() => setDimmed(false)}
-            className="min-h-[48px] px-6 py-3 rounded-2xl bg-[#16201E] border border-[#253330] hover:bg-[#1E2B29] text-[#C8D3D0] text-sm font-medium flex items-center gap-2 cursor-pointer transition-colors"
+            className="min-h-[48px] px-6 py-3 rounded-full bg-[#1C2238] border border-[#2F3756] hover:bg-[#252D49] text-[#D7DDF0] text-sm font-semibold flex items-center gap-2 cursor-pointer transition-colors"
           >
             <Sun className="w-4 h-4" />
             Wake screen
@@ -143,29 +154,29 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
         </div>
       )}
 
-      {/* Left column: Viewfinder + Live Telemetry + Primary Actions */}
+      {/* Left column: Nursery Viewfinder + Telemetry + Plush Action Controls */}
       <div className="lg:col-span-7 space-y-4">
         <div className="flex items-baseline justify-between gap-4">
           <div>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1D2927]">
-              Baby Monitor
+            <h1 className="font-display text-2xl sm:text-[26px] font-extrabold tracking-tight text-[#232946]">
+              Nursery Monitor
             </h1>
-            <p className="text-xs sm:text-sm text-[#62706D] mt-0.5">
-              On-device person detection &amp; motion heat map for calm bedside monitoring.
+            <p className="text-xs sm:text-sm text-[#5D647B] mt-0.5">
+              On-device person detection &amp; gentle motion tracking in Safari.
             </p>
           </div>
           <div className="shrink-0 flex items-center gap-3 text-xs font-mono-tabular">
             {viewerTalking && (
-              <span className="inline-flex items-center gap-1.5 text-[#1B5C57] font-sans font-semibold">
+              <span className="inline-flex items-center gap-1.5 text-[#1D5C54] font-sans font-bold">
                 <Mic className="w-3.5 h-3.5" />
                 <span>Viewer speaking</span>
               </span>
             )}
             <span className="flex items-center gap-1.5">
               {cameraRunning && (
-                <span className="w-2 h-2 rounded-full bg-[#247D75]" aria-hidden="true" />
+                <span className="w-2 h-2 rounded-full bg-[#2D7D71]" aria-hidden="true" />
               )}
-              <span className={cameraRunning ? 'text-[#1B5C57] font-semibold' : 'text-[#7D8A87]'}>
+              <span className={cameraRunning ? 'text-[#1D5C54] font-bold' : 'text-[#737A91]'}>
                 {cameraRunning ? 'LIVE' : 'STANDBY'}
               </span>
             </span>
@@ -183,59 +194,25 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
         />
 
         {/* Unboxed inline live telemetry */}
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-[#62706D] font-mono-tabular">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1.5 text-xs text-[#5D647B] font-mono-tabular">
           <span>
-            Video <strong className="text-[#1D2927] font-semibold">{videoFps}</strong> fps
+            Video <strong className="text-[#232946] font-semibold">{videoFps}</strong> fps
           </span>
-          <span aria-hidden="true" className="text-[#C8D1CA]">·</span>
+          <span aria-hidden="true" className="text-[#CFC6B8]">·</span>
           <span>
-            Det <strong className="text-[#1D2927] font-semibold">{detectionFps}</strong> /s
+            Det <strong className="text-[#232946] font-semibold">{detectionFps}</strong> /s
           </span>
-          <span aria-hidden="true" className="text-[#C8D1CA]">·</span>
+          <span aria-hidden="true" className="text-[#CFC6B8]">·</span>
           <span>
             Latency{' '}
-            <strong className="text-[#1D2927] font-semibold">
+            <strong className="text-[#232946] font-semibold">
               {inferenceMs !== null ? `${inferenceMs} ms` : '—'}
             </strong>
           </span>
-          <span aria-hidden="true" className="text-[#C8D1CA]">·</span>
-          <span>
-            Motion{' '}
-            <strong
-              className={
-                !settings.motionHeatmapEnabled
-                  ? 'text-[#8C9895] font-medium'
-                  : motionLevel >= 20
-                    ? 'text-[#8A5316] font-semibold'
-                    : 'text-[#1B5C57] font-semibold'
-              }
-            >
-              {!settings.motionHeatmapEnabled
-                ? 'Off'
-                : !cameraRunning
-                  ? '—'
-                  : motionLevel < 5
-                    ? 'Calm'
-                    : `${motionLevel}%`}
-            </strong>
-          </span>
-          <span aria-hidden="true" className="text-[#C8D1CA]">·</span>
-          <span>
-            Sound{' '}
-            <strong className="text-[#1D2927] font-semibold">
-              {!settings.audioEnabled
-                ? 'Off'
-                : !cameraRunning
-                  ? '—'
-                  : audioSupported
-                    ? `${soundLevel}%`
-                    : 'No mic'}
-            </strong>
-          </span>
-          <span aria-hidden="true" className="text-[#C8D1CA]">·</span>
+          <span aria-hidden="true" className="text-[#CFC6B8]">·</span>
           <span>
             Model{' '}
-            <strong className="text-[#1D2927] font-semibold">
+            <strong className="text-[#232946] font-semibold">
               {!settings.detectionEnabled
                 ? 'Bypassed'
                 : modelState === 'loading'
@@ -249,8 +226,8 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
           </span>
           {cameraRunning && settings.detectionEnabled && (
             <>
-              <span aria-hidden="true" className="text-[#C8D1CA]">·</span>
-              <span className="text-[#1D2927] font-medium">
+              <span aria-hidden="true" className="text-[#CFC6B8]">·</span>
+              <span className="text-[#1D5C54] font-semibold">
                 {filteredDetections.length}{' '}
                 {filteredDetections.length === 1 ? 'person' : 'people'}
               </span>
@@ -258,13 +235,13 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
           )}
         </div>
 
-        {/* Primary Action Bar */}
+        {/* Plush Nursery Action Bar */}
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
           {!cameraRunning ? (
             <button
               type="button"
               onClick={() => void startMonitor()}
-              className="flex-1 min-w-[160px] min-h-[48px] px-5 py-3 rounded-2xl bg-[#1E6868] hover:bg-[#195757] active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shadow-[0_6px_18px_-6px_rgba(30,104,104,0.45)]"
+              className="flex-1 min-w-[165px] min-h-[48px] px-6 py-3 rounded-full bg-[#2D7D71] hover:bg-[#23655B] active:scale-[0.99] text-white font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shadow-[0_8px_20px_-6px_rgba(45,125,113,0.48)]"
             >
               <Play className="w-4 h-4 fill-current" />
               Start monitor
@@ -273,7 +250,7 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
             <button
               type="button"
               onClick={() => stopMonitor(null)}
-              className="flex-1 min-w-[160px] min-h-[48px] px-5 py-3 rounded-2xl bg-[#C94A4A] hover:bg-[#B23E3E] active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shadow-[0_6px_18px_-6px_rgba(201,74,74,0.38)]"
+              className="flex-1 min-w-[165px] min-h-[48px] px-6 py-3 rounded-full bg-[#D15959] hover:bg-[#BA4848] active:scale-[0.99] text-white font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap shadow-[0_8px_20px_-6px_rgba(209,89,89,0.42)]"
             >
               <Square className="w-4 h-4 fill-current" />
               Stop monitor
@@ -283,7 +260,7 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
           <div
             role="group"
             aria-label="Camera lens"
-            className="min-h-[48px] p-1 rounded-2xl bg-[#EDF1EC] border border-[#E1E6DF] flex items-center gap-1"
+            className="min-h-[48px] p-1 rounded-full bg-[#F1ECE3] border border-[#E4DDD0] flex items-center gap-1"
           >
             {(
               [
@@ -303,10 +280,10 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
                       cameraFacing: lens.id,
                     }))
                   }
-                  className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-white text-[#1D2927] shadow-xs'
-                      : 'text-[#62706D] hover:text-[#1D2927]'
+                      ? 'bg-white text-[#232946] shadow-xs'
+                      : 'text-[#5D647B] hover:text-[#232946]'
                   }`}
                 >
                   {lens.id === 'environment' && <SwitchCamera className="w-3.5 h-3.5" />}
@@ -321,12 +298,12 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
             onClick={() => void toggleTorch()}
             disabled={!cameraRunning || !torchSupported || torchPending}
             aria-pressed={torchOn}
-            className={`min-h-[48px] px-4 py-3 rounded-2xl border text-sm font-medium flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
+            className={`min-h-[48px] px-4 py-3 rounded-full border text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
               !cameraRunning || !torchSupported
-                ? 'bg-[#EFF2EE] border-[#E3E8E2] text-[#98A6A3] cursor-not-allowed'
+                ? 'bg-[#F4EFE7] border-[#E7E0D4] text-[#9A9FA8] cursor-not-allowed'
                 : torchOn
-                  ? 'bg-[#FFF6E9] border-[#E8C58E] text-[#8A5316] cursor-pointer'
-                  : 'bg-white border-[#E1E6DF] text-[#2F3D3A] hover:bg-[#F8FAF7] cursor-pointer'
+                  ? 'bg-[#FDF0E0] border-[#ECC592] text-[#7A4414] cursor-pointer'
+                  : 'bg-white border-[#E4DDD0] text-[#232946] hover:bg-[#FAF6EE] cursor-pointer'
             }`}
             title={
               !cameraRunning
@@ -344,10 +321,10 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
             type="button"
             onClick={() => setDimmed(true)}
             disabled={!cameraRunning}
-            className={`min-h-[48px] px-4 py-3 rounded-2xl border text-sm font-medium flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
+            className={`min-h-[48px] px-4 py-3 rounded-full border text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
               !cameraRunning
-                ? 'bg-[#EFF2EE] border-[#E3E8E2] text-[#98A6A3] cursor-not-allowed'
-                : 'bg-white border-[#E1E6DF] text-[#2F3D3A] hover:bg-[#F8FAF7] cursor-pointer'
+                ? 'bg-[#F4EFE7] border-[#E7E0D4] text-[#9A9FA8] cursor-not-allowed'
+                : 'bg-[#EFEAF8] border-[#D8CEEE] text-[#3D326B] hover:bg-[#E6DFF4] cursor-pointer'
             }`}
             title={
               !cameraRunning
@@ -363,51 +340,158 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
         {cameraError && (
           <div
             role="alert"
-            className="rounded-2xl border border-[#F2C7C7] bg-[#FDF2F2] p-3.5 text-xs sm:text-sm text-[#9F2E2E]"
+            className="rounded-2xl border border-[#F1C5C5] bg-[#FDF1F1] p-4 text-xs sm:text-sm text-[#952C2C]"
           >
             {cameraError}
           </div>
         )}
 
         {backgroundNotice && !cameraRunning && (
-          <div className="rounded-2xl border border-[#E3E8E2] bg-white p-3.5 text-xs sm:text-sm text-[#5B6966]">
+          <div className="rounded-2xl border border-[#E4DDD0] bg-white p-4 text-xs sm:text-sm text-[#5D647B]">
             {backgroundNotice}
           </div>
         )}
 
         {modelError && (
-          <div className="rounded-2xl border border-[#E8C58E] bg-[#FFF6E9] p-3.5 text-xs sm:text-sm text-[#7C4A12]">
+          <div className="rounded-2xl border border-[#ECC592] bg-[#FDF5E6] p-4 text-xs sm:text-sm text-[#7A4414]">
             {modelError}
           </div>
         )}
       </div>
 
-      {/* Right column: Unified Soft Control Sheet */}
-      <div className="lg:col-span-5">
-        <div className="rounded-3xl bg-white border border-[#E3E8E2] shadow-[0_6px_24px_-8px_rgba(29,41,39,0.06)] divide-y divide-[#EFF2EE]">
-          {/* Section 1: Person & Motion */}
+      {/* Right column: Soft Pastel Nursery Cards + Controls Sheet */}
+      <div className="lg:col-span-5 space-y-4">
+        {/* 2x2 Dribbble-style Pastel Nursery Telemetry Tiles */}
+        <div className="grid grid-cols-2 gap-3.5">
+          {/* Tile 1: Room Sound (Soft Powder Sky) */}
+          <div className="rounded-[26px] bg-[#E9F2FB] border border-[#D4E4F5] p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#234C73]">Room sound</span>
+              <span className="w-8 h-8 rounded-xl bg-white/80 text-[#2B669B] flex items-center justify-center shrink-0">
+                <Volume2 className="w-4 h-4" />
+              </span>
+            </div>
+            <p className="font-display text-xl font-extrabold text-[#1D3C5C] tabular-nums">
+              {!settings.audioEnabled
+                ? 'Off'
+                : !cameraRunning
+                  ? 'Standby'
+                  : audioSupported
+                    ? `${soundLevel}%`
+                    : 'No mic'}
+            </p>
+            <div className="h-1.5 w-full rounded-full bg-white/75 overflow-hidden">
+              <div
+                className="h-full w-full origin-left rounded-full bg-[#4A8BC2] transition-transform duration-150"
+                style={{ transform: `scaleX(${soundFillRatio})` }}
+              />
+            </div>
+          </div>
+
+          {/* Tile 2: Crib Motion (Soft Lavender) */}
+          <div className="rounded-[26px] bg-[#EFEAF8] border border-[#DFD6F0] p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#453875]">Crib motion</span>
+              <span className="w-8 h-8 rounded-xl bg-white/80 text-[#5B4899] flex items-center justify-center shrink-0">
+                <Waves className="w-4 h-4" />
+              </span>
+            </div>
+            <p className="font-display text-xl font-extrabold text-[#33275C] tabular-nums">
+              {!settings.motionHeatmapEnabled
+                ? 'Off'
+                : !cameraRunning
+                  ? 'Standby'
+                  : motionLevel < 5
+                    ? 'Calm'
+                    : `${motionLevel}%`}
+            </p>
+            <div className="h-1.5 w-full rounded-full bg-white/75 overflow-hidden">
+              <div
+                className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
+                  motionLevel >= 20 ? 'bg-[#D9822B]' : 'bg-[#7A63B8]'
+                }`}
+                style={{ transform: `scaleX(${motionFillRatio})` }}
+              />
+            </div>
+          </div>
+
+          {/* Tile 3: Nursery Presence (Soft Mint Sage) */}
+          <div className="rounded-[26px] bg-[#E7F4F0] border border-[#CBE5DD] p-4 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#174E46]">Presence</span>
+              <span className="w-8 h-8 rounded-xl bg-white/80 text-[#2D7D71] flex items-center justify-center shrink-0">
+                <UserCheck className="w-4 h-4" />
+              </span>
+            </div>
+            <p className="font-display text-xl font-extrabold text-[#123D37] tabular-nums">
+              {!settings.detectionEnabled
+                ? 'Video only'
+                : !cameraRunning
+                  ? 'Ready'
+                  : filteredDetections.length > 0
+                    ? `${filteredDetections.length} ${filteredDetections.length === 1 ? 'person' : 'people'}`
+                    : 'Clear'}
+            </p>
+            <p className="text-[11px] text-[#2F685F] tabular-nums">
+              {settings.detectionEnabled
+                ? `Min ${Math.round(settings.minConfidence * 100)}% confidence`
+                : 'AI detection paused'}
+            </p>
+          </div>
+
+          {/* Tile 4: Companion Pairing Code (Soft Warm Apricot) */}
+          <div className="rounded-[26px] bg-[#FDF0E4] border border-[#F2D9C2] p-4 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#7A4414]">Pair code</span>
+              <button
+                type="button"
+                onClick={() => void handleCopyCode()}
+                aria-label="Copy pairing code"
+                className="w-8 h-8 rounded-xl bg-white/85 hover:bg-white text-[#8C4E18] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                {copiedCode ? <Check className="w-4 h-4 text-[#2D7D71]" /> : <Copy className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+            <p className="font-mono-tabular text-xl font-bold tracking-[0.14em] text-[#5C310C]">
+              {pairingState.code}
+            </p>
+            <p className="text-[11px] text-[#855122] tabular-nums">
+              {pairingState.sessions.length} viewer{pairingState.sessions.length === 1 ? '' : 's'}
+              {' · '}
+              {signalConnected ? 'Ready' : 'Connecting…'}
+            </p>
+          </div>
+        </div>
+
+        {/* Soft White Nursery Controls Sheet */}
+        <div className="rounded-[28px] bg-white border border-[#EAE3D8] shadow-[0_12px_32px_-12px_rgba(35,41,70,0.08)] divide-y divide-[#F3EDE3]">
+          {/* Section 1: Overlays & Quick Actions */}
           <section className="p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-semibold text-[#1D2927]">Person &amp; motion</h2>
-                <p className="text-xs text-[#62706D] mt-0.5 tabular-nums">
-                  {settings.detectionEnabled
-                    ? `Person ${Math.round(settings.minConfidence * 100)}% min`
-                    : 'Person detection off'}
-                  {' · '}
-                  {settings.motionHeatmapEnabled
-                    ? `Heat map ${Math.round(settings.motionSensitivity * 100)}%`
-                    : 'Heat map off'}
+                <h2 className="font-display text-base font-bold text-[#232946]">Smart overlays</h2>
+                <p className="text-xs text-[#5D647B] mt-0.5 tabular-nums">
+                  Tune sensitivity, camera quality, or pair another screen.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={onGoToDetection}
-                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#EDF1EC] hover:bg-[#E2E8E1] text-xs font-medium text-[#1D2927] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5 text-[#5B6966]" />
-                Edit
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onGoToDetection}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#F3EEE5] hover:bg-[#E9E2D5] text-xs font-semibold text-[#232946] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#5D647B]" />
+                  Tune
+                </button>
+                <button
+                  type="button"
+                  onClick={onGoToCompanion}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#E7F4F0] hover:bg-[#D7ECE6] text-xs font-semibold text-[#174E46] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  Pair
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-2" role="group" aria-label="Baby monitor overlays">
@@ -420,10 +504,10 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
                     detectionEnabled: !prev.detectionEnabled,
                   }))
                 }
-                className={`min-h-[44px] px-3.5 py-2 rounded-2xl text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[44px] px-4 py-2 rounded-full text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                   settings.detectionEnabled
-                    ? 'bg-[#EBF5F3] border-[#B4D8D2] text-[#174E4A]'
-                    : 'bg-white border-[#E1E6DF] text-[#62706D] hover:text-[#1D2927]'
+                    ? 'bg-[#E7F4F0] border-[#B6DBD1] text-[#14453E]'
+                    : 'bg-white border-[#E4DDD0] text-[#5D647B] hover:text-[#232946]'
                 }`}
               >
                 <UserCheck className="w-3.5 h-3.5" />
@@ -439,10 +523,10 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
                     motionHeatmapEnabled: !prev.motionHeatmapEnabled,
                   }))
                 }
-                className={`min-h-[44px] px-3.5 py-2 rounded-2xl text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[44px] px-4 py-2 rounded-full text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                   settings.motionHeatmapEnabled
-                    ? 'bg-[#EEF6FB] border-[#BCD8EA] text-[#225878]'
-                    : 'bg-white border-[#E1E6DF] text-[#62706D] hover:text-[#1D2927]'
+                    ? 'bg-[#EFEAF8] border-[#CFC3EC] text-[#3D326B]'
+                    : 'bg-white border-[#E4DDD0] text-[#5D647B] hover:text-[#232946]'
                 }`}
               >
                 <Activity className="w-3.5 h-3.5" />
@@ -450,84 +534,14 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
               </button>
             </div>
 
-            {cameraRunning && (settings.detectionEnabled || settings.motionHeatmapEnabled) && (
-              <div className="pt-2.5 border-t border-[#EFF2EE] flex flex-wrap items-center justify-between gap-2 text-xs font-mono-tabular">
-                {settings.detectionEnabled && (
-                  <span className="text-[#2F3D3A]">
-                    {filteredDetections.length > 0
-                      ? `Active: ${filteredDetections
-                          .slice(0, 4)
-                          .map((d) => `person ${Math.round(d.confidence * 100)}%`)
-                          .join(' · ')}`
-                      : 'No person in frame'}
-                  </span>
-                )}
-                {settings.motionHeatmapEnabled && (
-                  <span className={motionLevel >= 20 ? 'text-[#8A5316] font-semibold' : 'text-[#62706D]'}>
-                    Activity {motionLevel}%
-                  </span>
-                )}
-              </div>
-            )}
-          </section>
-
-          {/* Section 2: Companion Viewers */}
-          <section className="p-5 sm:p-6 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold text-[#1D2927]">Companion viewers</h2>
-                <p className="text-xs text-[#62706D] mt-0.5 tabular-nums">
-                  {pairingState.sessions.length === 0
-                    ? 'No paired devices connected'
-                    : `${pairingState.sessions.length} active ${
-                        pairingState.sessions.length === 1 ? 'viewer' : 'viewers'
-                      }`}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onGoToCompanion}
-                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#EDF1EC] hover:bg-[#E2E8E1] text-xs font-medium text-[#1D2927] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Users className="w-3.5 h-3.5 text-[#5B6966]" />
-                Pair viewer
-              </button>
-            </div>
-
-            <div className="text-xs text-[#62706D] flex items-center justify-between pt-1">
-              <span>
-                One-time pairing code{' '}
-                <span className={signalConnected ? 'text-[#1B5C57]' : 'text-[#8A5316]'}>
-                  ({signalConnected ? 'Firebase ready' : 'Connecting…'})
-                </span>
-              </span>
-              <div className="flex items-center gap-2">
-                <span className="font-mono-tabular text-sm font-bold tracking-widest text-[#1E6868]">
-                  {pairingState.code}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyCode()}
-                  aria-label="Copy pairing code"
-                  className="min-h-[38px] min-w-[38px] px-2 rounded-xl bg-[#EDF1EC] hover:bg-[#E2E8E1] text-[#5B6966] flex items-center justify-center transition-colors cursor-pointer"
-                >
-                  {copiedCode ? (
-                    <Check className="w-3.5 h-3.5 text-[#1E6868]" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              </div>
-            </div>
-
             {pairingError && (
-              <p role="alert" className="text-xs text-[#9F2E2E] bg-[#FDF2F2] border border-[#F2C7C7] rounded-2xl p-2.5">
+              <p role="alert" className="text-xs text-[#952C2C] bg-[#FDF1F1] border border-[#F1C5C5] rounded-2xl p-3">
                 {pairingError}
               </p>
             )}
           </section>
 
-          {/* Section 3: Offline Storage */}
+          {/* Section 2: Offline Storage */}
           <OfflineDownloadCard embeddedInSheet />
         </div>
       </div>

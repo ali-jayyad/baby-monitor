@@ -2,24 +2,32 @@
 
 @layer base {
   :root {
+    --font-display: 'Nunito', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-    --nest-canvas: #f6f7f4;
+    --nest-canvas: #fbf8f3;
     --nest-surface: #ffffff;
-    --nest-well: #eff2ee;
-    --nest-border: #e3e8e2;
-    --nest-ink: #1d2927;
-    --nest-muted: #5b6966;
-    --nest-sage: #247d75;
-    --nest-sage-deep: #1b5c57;
+    --nest-navy: #232946;
+    --nest-muted: #5d647b;
+    --nest-sage: #2d7d71;
   }
 
   html,
   body {
     font-family: var(--font-sans);
     background-color: var(--nest-canvas);
-    color: var(--nest-ink);
+    background-image:
+      radial-gradient(circle at 12% 0%, rgba(231, 244, 240, 0.72) 0%, transparent 46%),
+      radial-gradient(circle at 88% 4%, rgba(253, 240, 228, 0.72) 0%, transparent 42%);
+    background-attachment: fixed;
+    color: var(--nest-navy);
     -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  .font-display {
+    font-family: var(--font-display);
   }
 
   button:focus-visible,
@@ -55,40 +63,40 @@ input[type='range'].nest-slider {
 }
 
 input[type='range'].nest-slider::-webkit-slider-runnable-track {
-  height: 7px;
+  height: 8px;
   border-radius: 9999px;
-  background: #e4e9e4;
+  background: #ece6dc;
 }
 
 input[type='range'].nest-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 22px;
-  height: 22px;
-  margin-top: -7.5px;
+  width: 24px;
+  height: 24px;
+  margin-top: -8px;
   border-radius: 9999px;
-  background: #247d75;
+  background: #2d7d71;
   border: 3px solid #ffffff;
-  box-shadow: 0 2px 6px rgba(29, 41, 39, 0.2);
+  box-shadow: 0 3px 8px rgba(35, 41, 70, 0.2);
   transition: transform 150ms ease, background-color 150ms ease;
 }
 
 input[type='range'].nest-slider:hover::-webkit-slider-thumb {
-  transform: scale(1.06);
-  background: #1e6868;
+  transform: scale(1.07);
+  background: #23655b;
 }
 
 input[type='range'].nest-slider::-moz-range-track {
-  height: 7px;
+  height: 8px;
   border-radius: 9999px;
-  background: #e4e9e4;
+  background: #ece6dc;
 }
 
 input[type='range'].nest-slider::-moz-range-thumb {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 9999px;
-  background: #247d75;
+  background: #2d7d71;
   border: 3px solid #ffffff;
-  box-shadow: 0 2px 6px rgba(29, 41, 39, 0.2);
+  box-shadow: 0 3px 8px rgba(35, 41, 70, 0.2);
 }

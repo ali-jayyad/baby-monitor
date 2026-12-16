@@ -29,24 +29,27 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
   };
 
   return (
-    <div className="min-h-screen bg-[#F6F7F4] text-[#1D2927] flex flex-col">
-      {/* Airy 3-zone Top Bar */}
-      <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-[#FBFBF9]/85 backdrop-blur-xl border-b border-[#E3E8E2] pt-safe">
+    <div className="min-h-screen text-[#232946] flex flex-col">
+      {/* Soft Nursery 3-zone Top Bar */}
+      <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 bg-[#FBF8F3]/85 backdrop-blur-xl border-b border-[#EAE3D8] pt-safe">
         <div className="max-w-6xl mx-auto h-full flex items-center justify-between gap-6">
-          <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+          <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
             <img
               src={withAppBase('icon.svg?v=2')}
               alt=""
-              width={30}
-              height={30}
-              className="w-7.5 h-7.5 rounded-xl shrink-0 shadow-[0_2px_8px_-2px_rgba(30,104,104,0.28)]"
+              width={34}
+              height={34}
+              className="w-8.5 h-8.5 rounded-2xl shrink-0 shadow-[0_4px_12px_-2px_rgba(30,104,104,0.28)]"
             />
-            <span className="text-base sm:text-lg font-bold tracking-tight text-[#1D2927]">
+            <span className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-[#232946]">
               Local Nest
             </span>
           </div>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium" aria-label="Primary">
+          <nav
+            className="hidden md:flex items-center gap-1.5 p-1 rounded-full bg-[#F1ECE3] border border-[#E5DDD0] text-sm font-medium"
+            aria-label="Primary"
+          >
             {(
               [
                 { id: 'monitor', label: 'Monitor' },
@@ -58,10 +61,10 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
                 key={item.id}
                 type="button"
                 onClick={() => switchTab(item.id)}
-                className={`py-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                className={`px-4 py-1.5 rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === item.id
-                    ? 'text-[#1B5C57] border-[#247D75] font-semibold'
-                    : 'text-[#62706D] border-transparent hover:text-[#1D2927]'
+                    ? 'bg-white text-[#1D5C54] font-bold shadow-[0_2px_8px_-2px_rgba(35,41,70,0.12)]'
+                    : 'text-[#5D647B] hover:text-[#232946]'
                 }`}
               >
                 {item.label}
@@ -70,7 +73,7 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
             <button
               type="button"
               onClick={onSwitchToCompanion}
-              className="py-2 text-[#62706D] border-b-2 border-transparent hover:text-[#1B5C57] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-4 py-1.5 rounded-full text-[#5D647B] hover:text-[#1D5C54] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Viewer Mode
             </button>
@@ -81,7 +84,7 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
               <button
                 type="button"
                 onClick={() => void controller.startMonitor()}
-                className="min-h-[38px] md:min-h-[40px] px-4 py-1.5 rounded-xl bg-[#1E6868] hover:bg-[#195757] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-[0_2px_10px_-3px_rgba(30,104,104,0.45)]"
+                className="min-h-[40px] px-5 py-2 rounded-full bg-[#2D7D71] hover:bg-[#23655B] text-white text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-[0_6px_16px_-4px_rgba(45,125,113,0.45)]"
               >
                 Start monitor
               </button>
@@ -89,7 +92,7 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
               <button
                 type="button"
                 onClick={() => controller.stopMonitor(null)}
-                className="min-h-[38px] md:min-h-[40px] px-4 py-1.5 rounded-xl bg-[#C94A4A] hover:bg-[#B23E3E] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-[0_2px_10px_-3px_rgba(201,74,74,0.4)]"
+                className="min-h-[40px] px-5 py-2 rounded-full bg-[#D15959] hover:bg-[#BA4848] text-white text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-[0_6px_16px_-4px_rgba(209,89,89,0.4)]"
               >
                 Stop monitor
               </button>
@@ -99,7 +102,7 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-7 pb-24 md:pb-12">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-24 md:pb-12">
         {activeTab === 'monitor' && (
           <MonitorTab
             controller={controller}
@@ -114,20 +117,26 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
       {/* Mobile Fixed Thumb-Zone Bottom Tab Bar */}
       <nav
         aria-label="Mobile tabs"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#FBFBF9]/92 backdrop-blur-xl border-t border-[#E3E8E2] pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#FFFDF9]/92 backdrop-blur-xl border-t border-[#EAE3D8] pb-safe shadow-[0_-8px_24px_-12px_rgba(35,41,70,0.08)]"
       >
-        <div className="grid grid-cols-4 h-[62px] px-2">
+        <div className="grid grid-cols-4 h-[64px] px-2">
           <button
             type="button"
             onClick={() => switchTab('monitor')}
             aria-current={activeTab === 'monitor' ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center min-h-[44px] rounded-xl transition-colors cursor-pointer ${
+            className={`flex flex-col items-center justify-center min-h-[44px] rounded-2xl transition-colors cursor-pointer ${
               activeTab === 'monitor'
-                ? 'text-[#1B5C57] font-semibold'
-                : 'text-[#6D7B78] hover:text-[#1D2927]'
+                ? 'text-[#1D5C54] font-bold'
+                : 'text-[#737A91] hover:text-[#232946]'
             }`}
           >
-            <Camera className="w-5 h-5" />
+            <span
+              className={`px-3.5 py-1 rounded-full transition-colors ${
+                activeTab === 'monitor' ? 'bg-[#E7F4F0]' : ''
+              }`}
+            >
+              <Camera className="w-4.5 h-4.5" />
+            </span>
             <span className="text-[11px] mt-0.5">Monitor</span>
           </button>
 
@@ -135,13 +144,19 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
             type="button"
             onClick={() => switchTab('detection')}
             aria-current={activeTab === 'detection' ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center min-h-[44px] rounded-xl transition-colors cursor-pointer ${
+            className={`flex flex-col items-center justify-center min-h-[44px] rounded-2xl transition-colors cursor-pointer ${
               activeTab === 'detection'
-                ? 'text-[#1B5C57] font-semibold'
-                : 'text-[#6D7B78] hover:text-[#1D2927]'
+                ? 'text-[#1D5C54] font-bold'
+                : 'text-[#737A91] hover:text-[#232946]'
             }`}
           >
-            <SlidersHorizontal className="w-5 h-5" />
+            <span
+              className={`px-3.5 py-1 rounded-full transition-colors ${
+                activeTab === 'detection' ? 'bg-[#E7F4F0]' : ''
+              }`}
+            >
+              <SlidersHorizontal className="w-4.5 h-4.5" />
+            </span>
             <span className="text-[11px] mt-0.5">Detection</span>
           </button>
 
@@ -149,22 +164,30 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
             type="button"
             onClick={() => switchTab('companion')}
             aria-current={activeTab === 'companion' ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center min-h-[44px] rounded-xl transition-colors cursor-pointer ${
+            className={`flex flex-col items-center justify-center min-h-[44px] rounded-2xl transition-colors cursor-pointer ${
               activeTab === 'companion'
-                ? 'text-[#1B5C57] font-semibold'
-                : 'text-[#6D7B78] hover:text-[#1D2927]'
+                ? 'text-[#1D5C54] font-bold'
+                : 'text-[#737A91] hover:text-[#232946]'
             }`}
           >
-            <Users className="w-5 h-5" />
+            <span
+              className={`px-3.5 py-1 rounded-full transition-colors ${
+                activeTab === 'companion' ? 'bg-[#E7F4F0]' : ''
+              }`}
+            >
+              <Users className="w-4.5 h-4.5" />
+            </span>
             <span className="text-[11px] mt-0.5">Companion</span>
           </button>
 
           <button
             type="button"
             onClick={onSwitchToCompanion}
-            className="flex flex-col items-center justify-center min-h-[44px] rounded-xl text-[#6D7B78] hover:text-[#1D2927] transition-colors cursor-pointer"
+            className="flex flex-col items-center justify-center min-h-[44px] rounded-2xl text-[#737A91] hover:text-[#232946] transition-colors cursor-pointer"
           >
-            <MonitorSmartphone className="w-5 h-5" />
+            <span className="px-3.5 py-1 rounded-full">
+              <MonitorSmartphone className="w-4.5 h-4.5" />
+            </span>
             <span className="text-[11px] mt-0.5">Viewer</span>
           </button>
         </div>
@@ -179,30 +202,30 @@ export default function App() {
 
   if (viewMode === 'companion') {
     return (
-      <div className="min-h-screen bg-[#F6F7F4] text-[#1D2927]">
-        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-[#FBFBF9]/85 backdrop-blur-xl border-b border-[#E3E8E2] pt-safe">
+      <div className="min-h-screen text-[#232946]">
+        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 bg-[#FBF8F3]/85 backdrop-blur-xl border-b border-[#EAE3D8] pt-safe">
           <div className="max-w-6xl mx-auto h-full flex items-center justify-between gap-6">
-            <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+            <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
               <img
                 src={withAppBase('icon.svg?v=2')}
                 alt=""
-                width={30}
-                height={30}
-                className="w-7.5 h-7.5 rounded-xl shrink-0 shadow-[0_2px_8px_-2px_rgba(30,104,104,0.28)]"
+                width={34}
+                height={34}
+                className="w-8.5 h-8.5 rounded-2xl shrink-0 shadow-[0_4px_12px_-2px_rgba(30,104,104,0.28)]"
               />
-              <span className="text-base sm:text-lg font-bold tracking-tight text-[#1D2927]">
+              <span className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-[#232946]">
                 Local Nest
               </span>
             </div>
-            <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#62706D]">
+            <nav className="hidden md:flex items-center gap-1.5 p-1 rounded-full bg-[#F1ECE3] border border-[#E5DDD0] text-sm font-medium">
               <button
                 type="button"
                 onClick={() => setViewMode('phone')}
-                className="py-2 border-b-2 border-transparent hover:text-[#1D2927] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-4 py-1.5 rounded-full text-[#5D647B] hover:text-[#232946] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Phone Monitor
               </button>
-              <span className="text-[#1B5C57] font-semibold border-b-2 border-[#247D75] py-2 whitespace-nowrap shrink-0">
+              <span className="px-4 py-1.5 rounded-full bg-white text-[#1D5C54] font-bold shadow-[0_2px_8px_-2px_rgba(35,41,70,0.12)] whitespace-nowrap shrink-0">
                 Companion Viewer
               </span>
             </nav>
@@ -210,14 +233,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setViewMode('phone')}
-                className="min-h-[40px] px-4 py-1.5 rounded-xl bg-[#EDF1EC] hover:bg-[#E2E8E1] text-xs font-semibold text-[#1D2927] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[40px] px-4 py-1.5 rounded-full bg-[#EFE9DF] hover:bg-[#E4DDD0] text-xs font-bold text-[#232946] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Switch to Monitor
               </button>
             </div>
           </div>
         </header>
-        <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-7">
+        <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
           <CompanionViewer onBackToMonitor={() => setViewMode('phone')} />
         </main>
       </div>

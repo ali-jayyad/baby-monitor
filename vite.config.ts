@@ -35,8 +35,8 @@ export default defineConfig(() => {
           short_name: 'Local Nest',
           description:
             'On-device YOLO26n camera monitor for iPhone Safari that caches and runs completely offline.',
-          theme_color: '#F7F8FA',
-          background_color: '#F7F8FA',
+          theme_color: '#FBF8F3',
+          background_color: '#FBF8F3',
           display: 'standalone',
           start_url: base,
           scope: base,
