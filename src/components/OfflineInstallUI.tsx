@@ -31,9 +31,9 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div
       role="status"
-      className="fixed bottom-20 md:bottom-4 left-4 z-50 flex items-center gap-2 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-xs font-semibold text-amber-900 shadow-sm"
+      className="fixed bottom-20 md:bottom-4 left-4 z-50 flex items-center gap-2 rounded-2xl bg-[#FFF6E9] border border-[#E8C58E] px-3.5 py-2 text-xs font-semibold text-[#7C4A12] shadow-sm"
     >
-      <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+      <WifiOff className="w-3.5 h-3.5 shrink-0 text-[#8A5316]" />
       <span>Offline mode — running locally from device cache</span>
     </div>
   );
@@ -103,15 +103,15 @@ const IOSInstallModal: React.FC<InstallModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="ios-install-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-xs p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1D2927]/35 backdrop-blur-xs p-4 overflow-y-auto"
     >
-      <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6 shadow-xl my-auto divide-y divide-slate-100">
+      <div className="w-full max-w-md rounded-3xl bg-white border border-[#E3E8E2] p-6 shadow-xl my-auto divide-y divide-[#EFF2EE]">
         <div className="flex items-start justify-between gap-3 pb-4">
           <div>
-            <h2 id="ios-install-title" className="text-base font-bold text-slate-900">
+            <h2 id="ios-install-title" className="text-base font-bold text-[#1D2927]">
               Save &amp; run offline on iPhone
             </h2>
-            <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+            <p className="text-xs text-[#62706D] mt-1 leading-relaxed">
               Open the standalone link in Safari first so Add to Home Screen saves Local Nest, not
               AI Studio.
             </p>
@@ -120,7 +120,7 @@ const IOSInstallModal: React.FC<InstallModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close offline guide"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#7D8A87] hover:text-[#1D2927] hover:bg-[#EDF1EC] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -128,15 +128,15 @@ const IOSInstallModal: React.FC<InstallModalProps> = ({
 
         <div className="py-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="text-slate-800 font-semibold">1. Open direct app link in Safari</span>
-            {isEmbedded && <span className="text-[11px] font-medium text-teal-700">Preview frame</span>}
+            <span className="text-[#1D2927] font-semibold">1. Open direct app link in Safari</span>
+            {isEmbedded && <span className="text-[11px] font-medium text-[#1B5C57]">Preview frame</span>}
           </div>
           <div className="flex items-center gap-2">
             <a
               href={directUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              className="flex-1 min-h-[44px] px-4 py-2 rounded-2xl bg-[#1E6868] hover:bg-[#195757] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               <ExternalLink className="w-3.5 h-3.5 shrink-0" />
               <span>Open direct app tab</span>
@@ -145,11 +145,11 @@ const IOSInstallModal: React.FC<InstallModalProps> = ({
               type="button"
               onClick={() => void handleCopyDirectUrl()}
               aria-label="Copy direct app link"
-              className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-[44px] px-3.5 rounded-2xl bg-[#EDF1EC] hover:bg-[#E2E8E1] text-xs font-medium text-[#1D2927] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               {copiedLink ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  <Check className="w-3.5 h-3.5 text-[#1E6868]" />
                   <span>Copied</span>
                 </>
               ) : (
@@ -164,21 +164,21 @@ const IOSInstallModal: React.FC<InstallModalProps> = ({
 
         <div className="py-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="text-slate-800 font-semibold">2. Download model &amp; runtime files</span>
-            <span className="font-mono-tabular text-slate-500">
+            <span className="text-[#1D2927] font-semibold">2. Download model &amp; runtime files</span>
+            <span className="font-mono-tabular text-[#62706D]">
               {summary ? `${summary.cachedCount}/${summary.totalCount} saved` : 'Checking…'}
             </span>
           </div>
 
           {downloading && progress && (
             <div className="space-y-1">
-              <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+              <div className="h-1.5 w-full rounded-full bg-[#EFF2EE] overflow-hidden">
                 <div
-                  className="h-full bg-teal-600 transition-all duration-150"
+                  className="h-full bg-[#247D75] transition-all duration-150"
                   style={{ width: `${pct}%` }}
                 />
               </div>
-              <p className="text-[11px] text-slate-500 font-mono-tabular">
+              <p className="text-[11px] text-[#62706D] font-mono-tabular">
                 {progress.currentLabel} · {formatMb(progress.downloadedBytes)} /{' '}
                 {formatMb(progress.totalBytes)} MB ({pct}%)
               </p>
@@ -186,13 +186,13 @@ const IOSInstallModal: React.FC<InstallModalProps> = ({
           )}
 
           {error && (
-            <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5 space-y-2">
+            <div role="alert" className="text-xs text-[#9F2E2E] bg-[#FDF2F2] border border-[#F2C7C7] rounded-2xl p-2.5 space-y-2">
               <p>{error}</p>
               {!isEmbedded && (
                 <button
                   type="button"
                   onClick={() => void resetOfflineServiceWorkerAndReload()}
-                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white border border-red-200 hover:bg-red-100 text-red-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-[#F2C7C7] hover:bg-[#FCE8E8] text-[#9F2E2E] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Refresh session &amp; reload</span>
@@ -205,16 +205,16 @@ const IOSInstallModal: React.FC<InstallModalProps> = ({
             type="button"
             disabled={downloading}
             onClick={onDownloadOffline}
-            className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-900 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="w-full min-h-[44px] px-4 py-2 rounded-2xl bg-[#EDF1EC] hover:bg-[#E2E8E1] disabled:opacity-60 text-[#1D2927] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             {summary?.allReady ? (
               <>
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <CheckCircle2 className="w-4 h-4 text-[#1E6868]" />
                 <span>All files saved locally (Re-verify)</span>
               </>
             ) : (
               <>
-                <HardDriveDownload className="w-4 h-4 text-teal-600" />
+                <HardDriveDownload className="w-4 h-4 text-[#1E6868]" />
                 <span>
                   {downloading
                     ? `Downloading (${pct}%)…`
@@ -225,18 +225,18 @@ const IOSInstallModal: React.FC<InstallModalProps> = ({
           </button>
         </div>
 
-        <div className="pt-4 space-y-1.5 text-xs text-slate-600">
-          <p className="font-semibold text-slate-900">3. Add standalone tab to Home Screen</p>
+        <div className="pt-4 space-y-1.5 text-xs text-[#5B6966]">
+          <p className="font-semibold text-[#1D2927]">3. Add standalone tab to Home Screen</p>
           <ol className="list-decimal list-inside space-y-1">
             <li>
-              Confirm Safari&apos;s address bar shows <strong className="text-slate-900">run.app</strong>.
+              Confirm Safari&apos;s address bar shows <strong className="text-[#1D2927]">run.app</strong>.
             </li>
             <li>
               Tap Safari&apos;s{' '}
-              <strong className="text-slate-900 inline-flex items-center gap-1">
+              <strong className="text-[#1D2927] inline-flex items-center gap-1">
                 <Share className="w-3 h-3" /> Share
               </strong>{' '}
-              button → <strong className="text-slate-900">Add to Home Screen</strong>.
+              button → <strong className="text-[#1D2927]">Add to Home Screen</strong>.
             </li>
           </ol>
         </div>
@@ -316,9 +316,9 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={() => void install()}
-          className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-800 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="px-3 py-1.5 rounded-xl bg-[#EDF1EC] hover:bg-[#E2E8E1] text-xs font-medium text-[#1D2927] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Download className="w-3.5 h-3.5 text-teal-600" />
+          <Download className="w-3.5 h-3.5 text-[#1E6868]" />
           <span>Install app</span>
         </button>
       ) : (
@@ -328,9 +328,9 @@ export const PWAInstallButton: React.FC = () => {
             void refreshSummary();
             setShowGuide(true);
           }}
-          className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-800 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="px-3 py-1.5 rounded-xl bg-[#EDF1EC] hover:bg-[#E2E8E1] text-xs font-medium text-[#1D2927] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Smartphone className="w-3.5 h-3.5 text-teal-600" />
+          <Smartphone className="w-3.5 h-3.5 text-[#1E6868]" />
           <span>{isIOS ? 'Save on iPhone' : 'Offline App'}</span>
         </button>
       )}
@@ -366,14 +366,14 @@ export const OfflineDownloadCard: React.FC<{ embeddedInSheet?: boolean }> = ({
     <section
       className={
         embeddedInSheet
-          ? 'p-5 space-y-3'
-          : 'rounded-2xl bg-white border border-slate-200 p-5 space-y-3'
+          ? 'p-5 sm:p-6 space-y-3'
+          : 'rounded-3xl bg-white border border-[#E3E8E2] shadow-[0_6px_24px_-8px_rgba(29,41,39,0.06)] p-5 sm:p-6 space-y-3'
       }
     >
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-slate-900">Offline storage &amp; iPhone app</h2>
-          <p className="text-xs text-slate-500 mt-0.5 font-mono-tabular">
+          <h2 className="text-sm font-semibold text-[#1D2927]">Offline storage &amp; iPhone app</h2>
+          <p className="text-xs text-[#62706D] mt-0.5 font-mono-tabular">
             {summary?.allReady
               ? `Ready offline · ${summary.cachedCount}/${summary.totalCount} files cached`
               : summary
@@ -383,20 +383,20 @@ export const OfflineDownloadCard: React.FC<{ embeddedInSheet?: boolean }> = ({
         </div>
         {summary?.allReady && (
           <CheckCircle2
-            className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5"
+            className="w-4 h-4 text-[#1E6868] shrink-0 mt-0.5"
             aria-label="Offline ready"
           />
         )}
       </div>
 
       {isEmbedded && (
-        <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1">
+        <div className="flex items-center justify-between gap-2 text-xs text-[#5B6966] pt-1">
           <span>Open standalone tab before downloading offline files or adding to Home Screen</span>
           <a
             href={directUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="shrink-0 px-3 py-1.5 rounded-lg bg-slate-900 text-white font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+            className="shrink-0 px-3 py-1.5 rounded-xl bg-[#1E6868] hover:bg-[#195757] text-white font-semibold inline-flex items-center gap-1 whitespace-nowrap"
           >
             <ExternalLink className="w-3 h-3" />
             <span>Open</span>
@@ -406,13 +406,13 @@ export const OfflineDownloadCard: React.FC<{ embeddedInSheet?: boolean }> = ({
 
       {downloading && progress && (
         <div className="space-y-1">
-          <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+          <div className="h-1.5 w-full rounded-full bg-[#EFF2EE] overflow-hidden">
             <div
-              className="h-full bg-teal-600 transition-all duration-150"
+              className="h-full bg-[#247D75] transition-all duration-150"
               style={{ width: `${pct}%` }}
             />
           </div>
-          <p className="text-[11px] text-slate-500 font-mono-tabular">
+          <p className="text-[11px] text-[#62706D] font-mono-tabular">
             {progress.currentLabel} · {formatMb(progress.downloadedBytes)} /{' '}
             {formatMb(progress.totalBytes)} MB ({pct}%)
           </p>
@@ -420,13 +420,13 @@ export const OfflineDownloadCard: React.FC<{ embeddedInSheet?: boolean }> = ({
       )}
 
       {error && (
-        <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5 space-y-2">
+        <div role="alert" className="text-xs text-[#9F2E2E] bg-[#FDF2F2] border border-[#F2C7C7] rounded-2xl p-2.5 space-y-2">
           <p>{error}</p>
           {!isEmbedded && (
             <button
               type="button"
               onClick={() => void resetOfflineServiceWorkerAndReload()}
-              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white border border-red-200 hover:bg-red-100 text-red-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-[#F2C7C7] hover:bg-[#FCE8E8] text-[#9F2E2E] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Refresh session &amp; reload</span>
@@ -440,9 +440,9 @@ export const OfflineDownloadCard: React.FC<{ embeddedInSheet?: boolean }> = ({
           type="button"
           disabled={downloading}
           onClick={() => void startDownload()}
-          className="flex-1 min-w-[170px] min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-xs font-semibold text-slate-900 flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+          className="flex-1 min-w-[170px] min-h-[44px] px-4 py-2 rounded-2xl bg-[#EDF1EC] hover:bg-[#E2E8E1] disabled:opacity-60 text-xs font-semibold text-[#1D2927] flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
         >
-          <HardDriveDownload className="w-4 h-4 text-teal-600 shrink-0" />
+          <HardDriveDownload className="w-4 h-4 text-[#1E6868] shrink-0" />
           <span>
             {downloading
               ? `Downloading (${pct}%)…`
@@ -462,9 +462,9 @@ export const OfflineDownloadCard: React.FC<{ embeddedInSheet?: boolean }> = ({
                 setShowGuide(true);
               }
             }}
-            className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            className="min-h-[44px] px-4 py-2 rounded-2xl border border-[#E1E6DF] bg-white hover:bg-[#F8FAF7] text-xs font-medium text-[#2F3D3A] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Smartphone className="w-3.5 h-3.5 text-teal-600" />
+            <Smartphone className="w-3.5 h-3.5 text-[#1E6868]" />
             <span>{isIOS ? 'iPhone Home Screen' : 'Install guide'}</span>
           </button>
         )}

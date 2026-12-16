@@ -4,14 +4,29 @@
   :root {
     --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    --nest-canvas: #f6f7f4;
+    --nest-surface: #ffffff;
+    --nest-well: #eff2ee;
+    --nest-border: #e3e8e2;
+    --nest-ink: #1d2927;
+    --nest-muted: #5b6966;
+    --nest-sage: #247d75;
+    --nest-sage-deep: #1b5c57;
   }
 
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #f7f8fa;
-    color: #0f172a;
+    background-color: var(--nest-canvas);
+    color: var(--nest-ink);
     -webkit-tap-highlight-color: transparent;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible {
+    outline: 2px solid var(--nest-sage);
+    outline-offset: 2px;
   }
 }
 
@@ -40,9 +55,9 @@ input[type='range'].nest-slider {
 }
 
 input[type='range'].nest-slider::-webkit-slider-runnable-track {
-  height: 6px;
+  height: 7px;
   border-radius: 9999px;
-  background: #e2e8f0;
+  background: #e4e9e4;
 }
 
 input[type='range'].nest-slider::-webkit-slider-thumb {
@@ -50,24 +65,30 @@ input[type='range'].nest-slider::-webkit-slider-thumb {
   appearance: none;
   width: 22px;
   height: 22px;
-  margin-top: -8px;
+  margin-top: -7.5px;
   border-radius: 9999px;
-  background: #0d9488;
-  border: 2.5px solid #ffffff;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.22);
+  background: #247d75;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(29, 41, 39, 0.2);
+  transition: transform 150ms ease, background-color 150ms ease;
+}
+
+input[type='range'].nest-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.06);
+  background: #1e6868;
 }
 
 input[type='range'].nest-slider::-moz-range-track {
-  height: 6px;
+  height: 7px;
   border-radius: 9999px;
-  background: #e2e8f0;
+  background: #e4e9e4;
 }
 
 input[type='range'].nest-slider::-moz-range-thumb {
   width: 22px;
   height: 22px;
   border-radius: 9999px;
-  background: #0d9488;
-  border: 2.5px solid #ffffff;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.22);
+  background: #247d75;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(29, 41, 39, 0.2);
 }

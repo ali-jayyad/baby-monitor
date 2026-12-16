@@ -1081,16 +1081,18 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         <button
           type="button"
           onClick={onBackToMonitor}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer min-h-[40px]"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#62706D] hover:text-[#1D2927] cursor-pointer min-h-[40px]"
         >
           <ArrowLeft className="w-4 h-4" />
           Back to Phone Monitor
         </button>
 
-        <div className="rounded-2xl bg-white border border-slate-200 p-6 space-y-5">
+        <div className="rounded-3xl bg-white border border-[#E3E8E2] shadow-[0_8px_28px_-10px_rgba(29,41,39,0.08)] p-6 sm:p-7 space-y-5">
           <div>
-            <h1 className="text-xl font-bold text-slate-900">Pair Companion Viewer</h1>
-            <p className="text-xs sm:text-sm text-slate-500 mt-1">
+            <h1 className="text-xl font-bold tracking-tight text-[#1D2927]">
+              Pair Companion Viewer
+            </h1>
+            <p className="text-xs sm:text-sm text-[#62706D] mt-1">
               Enter the 6-digit code shown on your camera phone, or scan its QR code.
             </p>
           </div>
@@ -1099,7 +1101,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             <div>
               <label
                 htmlFor="pair-code-input"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
+                className="block text-xs font-semibold text-[#2F3D3A] mb-1.5"
               >
                 6-digit pairing code
               </label>
@@ -1113,12 +1115,15 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 placeholder="000000"
                 value={codeInput}
                 onChange={(e) => setCodeInput(normalizePairingCode(e.target.value))}
-                className="w-full h-12 px-4 rounded-xl bg-slate-50 border border-slate-200 text-xl font-mono-tabular tracking-[0.28em] text-center text-slate-900 focus:outline-none focus:border-teal-600"
+                className="w-full h-13 px-4 rounded-2xl bg-[#F6F7F4] border border-[#DCE3DA] text-2xl font-mono-tabular tracking-[0.28em] text-center text-[#1E6868] font-semibold placeholder:text-[#B4BEB9] focus:outline-none focus:border-[#247D75]"
               />
             </div>
 
             {pairStatusNote && (
-              <p role="status" className="text-xs text-teal-800 bg-teal-50 border border-teal-200 rounded-xl p-3">
+              <p
+                role="status"
+                className="text-xs text-[#174E4A] bg-[#EBF5F3] border border-[#B4D8D2] rounded-2xl p-3"
+              >
                 {pairStatusNote}
               </p>
             )}
@@ -1126,7 +1131,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             {pairError && (
               <p
                 role="alert"
-                className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-xl p-3"
+                className="text-xs text-[#9F2E2E] bg-[#FDF2F2] border border-[#F2C7C7] rounded-2xl p-3"
               >
                 {pairError}
               </p>
@@ -1136,7 +1141,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               <button
                 type="submit"
                 disabled={pairBusy}
-                className="min-h-[48px] px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                className="min-h-[48px] px-4 py-3 rounded-2xl bg-[#1E6868] hover:bg-[#195757] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shadow-[0_4px_14px_-4px_rgba(30,104,104,0.4)]"
               >
                 <ShieldCheck className="w-4 h-4" />
                 {pairBusy ? 'Pairing…' : 'Pair device'}
@@ -1146,15 +1151,15 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 type="button"
                 disabled={pairBusy}
                 onClick={() => setScannerOpen(true)}
-                className="min-h-[48px] px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                className="min-h-[48px] px-4 py-3 rounded-2xl bg-[#EDF1EC] hover:bg-[#E2E8E1] text-[#1D2927] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
               >
-                <QrCode className="w-4 h-4 text-teal-700" />
+                <QrCode className="w-4 h-4 text-[#1E6868]" />
                 Scan QR code
               </button>
             </div>
           </form>
 
-          <p className="text-[11px] text-slate-400 leading-relaxed pt-1">
+          <p className="text-[11px] text-[#7D8A87] leading-relaxed pt-1">
             Video streams directly over WebRTC P2P. Reloading requires pairing again.
           </p>
         </div>
@@ -1165,24 +1170,24 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             role="dialog"
             aria-modal="true"
             aria-labelledby="qr-scanner-title"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#1D2927]/55 backdrop-blur-xs p-4"
           >
-            <div className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 p-5 space-y-4 shadow-xl">
+            <div className="w-full max-w-sm rounded-3xl bg-white border border-[#E3E8E2] p-5 space-y-4 shadow-xl">
               <div className="flex items-center justify-between gap-2">
-                <h2 id="qr-scanner-title" className="text-base font-bold text-slate-900">
+                <h2 id="qr-scanner-title" className="text-base font-bold text-[#1D2927]">
                   Scan Monitor QR Code
                 </h2>
                 <button
                   type="button"
                   onClick={() => setScannerOpen(false)}
                   aria-label="Close QR scanner"
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#62706D] hover:bg-[#EDF1EC] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="relative w-full aspect-square rounded-xl overflow-hidden bg-slate-900 border border-slate-200">
+              <div className="relative w-full aspect-square rounded-2xl overflow-hidden bg-[#141D1C] border border-[#DCE3DA]">
                 <video
                   ref={scanVideoRef}
                   playsInline
@@ -1191,15 +1196,15 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                   className="w-full h-full object-cover"
                 />
                 <canvas ref={scanCanvasRef} className="hidden" />
-                <div className="pointer-events-none absolute inset-8 rounded-2xl border-2 border-teal-400/80" />
+                <div className="pointer-events-none absolute inset-8 rounded-2xl border-2 border-[#4ECDC4]/80" />
               </div>
 
               {scannerError ? (
-                <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5">
+                <p role="alert" className="text-xs text-[#9F2E2E] bg-[#FDF2F2] border border-[#F2C7C7] rounded-2xl p-2.5">
                   {scannerError}
                 </p>
               ) : (
-                <p className="text-xs text-slate-500 text-center">
+                <p className="text-xs text-[#62706D] text-center">
                   Point your camera at the QR code on the Companion tab of your monitor phone.
                 </p>
               )}
@@ -1256,22 +1261,22 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       aria-label="Display and stream options"
       className={
         darkSurface
-          ? 'w-72 rounded-2xl bg-slate-950/95 backdrop-blur-md border border-white/15 p-3.5 shadow-2xl text-white space-y-3'
-          : 'w-72 sm:w-80 rounded-2xl bg-white border border-slate-200 p-4 shadow-xl text-slate-900 space-y-3.5'
+          ? 'w-72 rounded-3xl bg-[#101C1B]/92 backdrop-blur-xl border border-white/15 p-4 shadow-2xl text-white space-y-3'
+          : 'w-72 sm:w-80 rounded-3xl bg-white border border-[#E3E8E2] p-4 shadow-[0_14px_34px_-10px_rgba(29,41,39,0.16)] text-[#1D2927] space-y-3.5'
       }
     >
       <div className="space-y-1.5">
         <div className="flex items-center justify-between text-xs">
-          <span className={darkSurface ? 'text-white/75 font-medium' : 'text-slate-600 font-medium'}>
+          <span className={darkSurface ? 'text-white/75 font-medium' : 'text-[#5B6966] font-medium'}>
             Zoom
           </span>
-          <span className={darkSurface ? 'text-white/50 font-mono-tabular' : 'text-slate-400 font-mono-tabular'}>
+          <span className={darkSurface ? 'text-white/55 font-mono-tabular' : 'text-[#7D8A87] font-mono-tabular'}>
             {zoom}x
           </span>
         </div>
         <div
-          className={`grid grid-cols-3 gap-1 p-1 rounded-xl ${
-            darkSurface ? 'bg-white/10' : 'bg-slate-100'
+          className={`grid grid-cols-3 gap-1 p-1 rounded-2xl ${
+            darkSurface ? 'bg-white/10' : 'bg-[#EDF1EC]'
           }`}
         >
           {[1, 1.5, 2].map((preset) => {
@@ -1282,14 +1287,14 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 type="button"
                 aria-pressed={active}
                 onClick={() => setZoom(preset)}
-                className={`min-h-[38px] rounded-lg text-xs font-mono-tabular font-semibold transition-colors cursor-pointer ${
+                className={`min-h-[38px] rounded-xl text-xs font-mono-tabular font-semibold transition-colors cursor-pointer ${
                   active
                     ? darkSurface
-                      ? 'bg-teal-500 text-slate-950'
-                      : 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-[#4ECDC4] text-[#0B1413]'
+                      : 'bg-white text-[#1D2927] shadow-xs'
                     : darkSurface
                       ? 'text-white/70 hover:text-white'
-                      : 'text-slate-500 hover:text-slate-900'
+                      : 'text-[#62706D] hover:text-[#1D2927]'
                 }`}
               >
                 {preset}x
@@ -1299,18 +1304,18 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         </div>
       </div>
 
-      <div className={`pt-2.5 border-t space-y-1 ${darkSurface ? 'border-white/10' : 'border-slate-100'}`}>
+      <div className={`pt-2.5 border-t space-y-1 ${darkSurface ? 'border-white/10' : 'border-[#EFF2EE]'}`}>
         <button
           type="button"
           role="switch"
           aria-checked={showHeatmap}
           onClick={() => setShowHeatmap((v) => !v)}
-          className={`w-full min-h-[44px] px-2.5 rounded-xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
-            darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-slate-50 text-slate-800'
+          className={`w-full min-h-[44px] px-2.5 rounded-2xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
+            darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-[#F6F7F4] text-[#1D2927]'
           }`}
         >
           <span className="flex items-center gap-2">
-            <Activity className={`w-3.5 h-3.5 ${darkSurface ? 'text-sky-300' : 'text-sky-600'}`} />
+            <Activity className={`w-3.5 h-3.5 ${darkSurface ? 'text-sky-300' : 'text-[#2C7297]'}`} />
             <span>Motion heat map</span>
           </span>
           <span
@@ -1318,10 +1323,10 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               showHeatmap
                 ? darkSurface
                   ? 'text-sky-300'
-                  : 'text-sky-700'
+                  : 'text-[#225878]'
                 : darkSurface
                   ? 'text-white/40'
-                  : 'text-slate-400'
+                  : 'text-[#8C9895]'
             }`}
           >
             {showHeatmap ? 'On' : 'Off'}
@@ -1333,23 +1338,23 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           role="switch"
           aria-checked={showBoxes}
           onClick={() => setShowBoxes((v) => !v)}
-          className={`w-full min-h-[44px] px-2.5 rounded-xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
-            darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-slate-50 text-slate-800'
+          className={`w-full min-h-[44px] px-2.5 rounded-2xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
+            darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-[#F6F7F4] text-[#1D2927]'
           }`}
         >
           <span className="flex items-center gap-2">
-            <Scan className={`w-3.5 h-3.5 ${darkSurface ? 'text-teal-300' : 'text-teal-600'}`} />
+            <Scan className={`w-3.5 h-3.5 ${darkSurface ? 'text-[#4ECDC4]' : 'text-[#1E6868]'}`} />
             <span>Person boxes</span>
           </span>
           <span
             className={`font-semibold ${
               showBoxes
                 ? darkSurface
-                  ? 'text-teal-300'
-                  : 'text-teal-700'
+                  ? 'text-[#4ECDC4]'
+                  : 'text-[#1B5C57]'
                 : darkSurface
                   ? 'text-white/40'
-                  : 'text-slate-400'
+                  : 'text-[#8C9895]'
             }`}
           >
             {showBoxes ? 'On' : 'Off'}
@@ -1362,14 +1367,14 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           aria-checked={showLabels}
           disabled={!showBoxes}
           onClick={() => setShowLabels((v) => !v)}
-          className={`w-full min-h-[44px] px-2.5 rounded-xl flex items-center justify-between text-xs font-medium transition-colors ${
+          className={`w-full min-h-[44px] px-2.5 rounded-2xl flex items-center justify-between text-xs font-medium transition-colors ${
             !showBoxes
               ? darkSurface
                 ? 'text-white/30 cursor-not-allowed'
-                : 'text-slate-400 cursor-not-allowed'
+                : 'text-[#8C9895] cursor-not-allowed'
               : darkSurface
                 ? 'hover:bg-white/10 text-white cursor-pointer'
-                : 'hover:bg-slate-50 text-slate-800 cursor-pointer'
+                : 'hover:bg-[#F6F7F4] text-[#1D2927] cursor-pointer'
           }`}
         >
           <span className="flex items-center gap-2">
@@ -1384,8 +1389,8 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           role="switch"
           aria-checked={showStreamStats}
           onClick={() => setShowStreamStats((v) => !v)}
-          className={`w-full min-h-[44px] px-2.5 rounded-xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
-            darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-slate-50 text-slate-800'
+          className={`w-full min-h-[44px] px-2.5 rounded-2xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
+            darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-[#F6F7F4] text-[#1D2927]'
           }`}
         >
           <span className="flex items-center gap-2">
@@ -1396,11 +1401,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             className={`font-semibold ${
               showStreamStats
                 ? darkSurface
-                  ? 'text-teal-300'
-                  : 'text-teal-700'
+                  ? 'text-[#4ECDC4]'
+                  : 'text-[#1B5C57]'
                 : darkSurface
                   ? 'text-white/40'
-                  : 'text-slate-400'
+                  : 'text-[#8C9895]'
             }`}
           >
             {showStreamStats ? 'Shown' : 'Hidden'}
@@ -1408,23 +1413,23 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         </button>
       </div>
 
-      <div className={`pt-2 border-t ${darkSurface ? 'border-white/10' : 'border-slate-100'}`}>
+      <div className={`pt-2 border-t ${darkSurface ? 'border-white/10' : 'border-[#EFF2EE]'}`}>
         <button
           type="button"
           onClick={() => void handleSnapshot()}
           disabled={!hasStreamMedia}
-          className={`w-full min-h-[44px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+          className={`w-full min-h-[44px] px-3 rounded-2xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
             !hasStreamMedia
               ? darkSurface
                 ? 'bg-white/5 text-white/30 cursor-not-allowed'
-                : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                : 'bg-[#EFF2EE] text-[#98A6A3] cursor-not-allowed'
               : snapshotSaved
                 ? darkSurface
-                  ? 'bg-emerald-500/25 text-emerald-300 cursor-pointer'
-                  : 'bg-emerald-50 border border-emerald-200 text-emerald-800 cursor-pointer'
+                  ? 'bg-[#289288]/30 text-[#7CE5DC] cursor-pointer'
+                  : 'bg-[#EBF5F3] border border-[#B4D8D2] text-[#174E4A] cursor-pointer'
                 : darkSurface
                   ? 'bg-white/10 hover:bg-white/15 text-white cursor-pointer'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800 cursor-pointer'
+                  : 'bg-[#EDF1EC] hover:bg-[#E2E8E1] text-[#1D2927] cursor-pointer'
           }`}
         >
           {snapshotSaved ? <Check className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
@@ -1442,7 +1447,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         onMouseMove={bumpFullscreenHud}
         onTouchStart={bumpFullscreenHud}
         onClick={bumpFullscreenHud}
-        className="fixed inset-0 z-50 bg-black flex items-center justify-center overflow-hidden select-none"
+        className="fixed inset-0 z-50 bg-[#0B100F] flex items-center justify-center overflow-hidden select-none"
       >
         <CanvasPreview
           videoStream={activeWebRtcStream}
@@ -1466,18 +1471,18 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           data-testid="companion-canvas"
         />
 
-        {/* Subtle top-left parent-friendly live status badge */}
+        {/* Subtle top-left parent-friendly live status HUD */}
         <div
-          className={`fixed top-4 left-4 z-50 flex items-center gap-2 rounded-xl bg-slate-950/75 backdrop-blur-md border border-white/15 px-3 py-1.5 text-xs text-white transition-opacity duration-200 ${
+          className={`fixed top-4 left-4 z-50 flex items-center gap-2 rounded-2xl bg-[#101C1B]/80 backdrop-blur-xl border border-white/15 px-3.5 py-2 text-xs text-white transition-opacity duration-200 ${
             hudVisible || displayMenuOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         >
           <span
             className={`w-2 h-2 rounded-full ${
               nurseryActivity.tone === 'active'
-                ? 'bg-amber-400'
+                ? 'bg-[#E2A453]'
                 : status?.cameraRunning
-                  ? 'bg-emerald-400'
+                  ? 'bg-[#4ECDC4]'
                   : 'bg-slate-400'
             }`}
             aria-hidden="true"
@@ -1511,7 +1516,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           <div
             role="toolbar"
             aria-label="Fullscreen viewer controls"
-            className="flex items-center gap-1 p-1.5 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-white/15 shadow-xl"
+            className="flex items-center gap-1 p-1.5 rounded-3xl bg-[#101C1B]/85 backdrop-blur-xl border border-white/15 shadow-2xl"
           >
             <button
               type="button"
@@ -1520,11 +1525,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               aria-pressed={!audioMuted && canListenAudio}
               aria-label={audioMuted ? 'Unmute nursery audio' : 'Mute nursery audio'}
               title={!canListenAudio ? audioDisabledTitle : audioMuted ? 'Unmute audio' : 'Mute audio'}
-              className={`min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`min-w-[44px] h-10 px-3 rounded-2xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 !canListenAudio
                   ? 'text-white/25 cursor-not-allowed'
                   : !audioMuted
-                    ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40 cursor-pointer'
+                    ? 'bg-[#289288]/35 text-[#85ECE2] border border-[#4ECDC4]/40 cursor-pointer'
                     : 'text-white/80 hover:text-white hover:bg-white/10 cursor-pointer'
               }`}
             >
@@ -1576,11 +1581,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               onBlur={() => {
                 if (talkWantedRef.current) stopTalking();
               }}
-              className={`min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap select-none touch-none ${
+              className={`min-w-[44px] h-10 px-3 rounded-2xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap select-none touch-none ${
                 !canPushToTalk
                   ? 'text-white/25 cursor-not-allowed'
                   : talking
-                    ? 'bg-teal-500 text-slate-950 border border-teal-300 cursor-pointer'
+                    ? 'bg-[#4ECDC4] text-[#0B1413] border border-[#85ECE2] cursor-pointer'
                     : 'text-white/85 hover:text-white hover:bg-white/10 cursor-pointer'
               }`}
             >
@@ -1596,9 +1601,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               aria-pressed={alertsEnabled}
               aria-label={alertsEnabled ? 'Turn alerts off' : 'Turn alerts on'}
               title={alertsEnabled ? 'Alerts on' : 'Alerts off'}
-              className={`min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-w-[44px] h-10 px-3 rounded-2xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 alertsEnabled
-                  ? 'bg-amber-500/25 text-amber-300 border border-amber-400/40'
+                  ? 'bg-[#E2A453]/30 text-[#FCD39A] border border-[#E2A453]/45'
                   : 'text-white/75 hover:text-white hover:bg-white/10'
               }`}
             >
@@ -1621,11 +1626,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                       ? 'Flashlight on'
                       : 'Flashlight off'
               }
-              className={`min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`min-w-[44px] h-10 px-3 rounded-2xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 torchDisabled
                   ? 'text-white/25 cursor-not-allowed'
                   : status?.torchOn
-                    ? 'bg-amber-500/30 text-amber-300 border border-amber-400/50 cursor-pointer'
+                    ? 'bg-[#E2A453]/35 text-[#FCD39A] border border-[#E2A453]/50 cursor-pointer'
                     : 'text-white/80 hover:text-white hover:bg-white/10 cursor-pointer'
               }`}
             >
@@ -1639,9 +1644,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               aria-expanded={displayMenuOpen}
               aria-haspopup="dialog"
               aria-label="Display and stream options"
-              className={`min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-w-[44px] h-10 px-3 rounded-2xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 displayMenuOpen || zoom > 1
-                  ? 'bg-teal-500/25 text-teal-300 border border-teal-400/40'
+                  ? 'bg-[#289288]/30 text-[#85ECE2] border border-[#4ECDC4]/40'
                   : 'text-white/80 hover:text-white hover:bg-white/10'
               }`}
             >
@@ -1659,7 +1664,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               }}
               aria-label="Exit full screen"
               title="Exit full screen"
-              className="min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center text-white/85 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
+              className="min-w-[44px] h-10 px-3 rounded-2xl flex items-center justify-center text-white/85 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
             >
               <Minimize2 className="w-4 h-4" />
             </button>
@@ -1671,20 +1676,20 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
 
   const activityToneText =
     nurseryActivity.tone === 'active'
-      ? 'text-amber-700'
+      ? 'text-[#8A5316]'
       : nurseryActivity.tone === 'stirring'
-        ? 'text-sky-700'
+        ? 'text-[#225878]'
         : nurseryActivity.tone === 'quiet'
-          ? 'text-emerald-700'
-          : 'text-slate-500';
+          ? 'text-[#1B5C57]'
+          : 'text-[#62706D]';
   const activityDotColor =
     nurseryActivity.tone === 'active'
-      ? 'bg-amber-500'
+      ? 'bg-[#E2A453]'
       : nurseryActivity.tone === 'stirring'
-        ? 'bg-sky-500'
+        ? 'bg-[#5BA4CF]'
         : nurseryActivity.tone === 'quiet'
-          ? 'bg-emerald-500'
-          : 'bg-slate-400';
+          ? 'bg-[#247D75]'
+          : 'bg-[#98A6A3]';
 
   const soundFillRatio = status?.cameraRunning && nurseryAudioActive ? Math.min(1, Math.max(0, soundLevel / 100)) : 0;
   const motionFillRatio = status?.cameraRunning ? Math.min(1, Math.max(0, motionLevel / 100)) : 0;
@@ -1693,15 +1698,17 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     <div ref={viewerContainerRef} className="max-w-4xl mx-auto space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg sm:text-xl font-bold text-slate-900">Companion Live View</h1>
-          <p className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[#1D2927]">
+            Companion Live View
+          </h1>
+          <p className="text-xs text-[#62706D] flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
             <span className={`font-semibold ${activityToneText}`}>{nurseryActivity.label}</span>
-            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span aria-hidden="true" className="text-[#C8D1CA]">·</span>
             <span>{linkLabel}</span>
             {personSeenText && (
               <>
-                <span aria-hidden="true" className="text-slate-300">·</span>
-                <span className="text-slate-700 font-medium tabular-nums">{personSeenText}</span>
+                <span aria-hidden="true" className="text-[#C8D1CA]">·</span>
+                <span className="text-[#2F3D3A] font-medium tabular-nums">{personSeenText}</span>
               </>
             )}
           </p>
@@ -1709,7 +1716,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         <button
           type="button"
           onClick={handleDisconnect}
-          className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 text-xs font-medium text-slate-700 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          className="min-h-[44px] px-4 py-2 rounded-2xl bg-white border border-[#E1E6DF] hover:bg-[#FDF2F2] hover:text-[#9F2E2E] hover:border-[#F2C7C7] text-xs font-medium text-[#2F3D3A] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
         >
           <LogOut className="w-3.5 h-3.5" />
           Disconnect
@@ -1719,13 +1726,13 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       {activeAlert && (
         <div
           role="alert"
-          className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 text-xs text-amber-950"
+          className="rounded-2xl border border-[#E8C58E] bg-[#FFF6E9] px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 text-xs text-[#7C4A12]"
         >
           <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-            <Bell className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
+            <Bell className="w-4 h-4 text-[#8A5316] shrink-0 mt-0.5 sm:mt-0" />
             <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2.5 min-w-0">
-              <span className="font-semibold text-amber-950">{activeAlert.label}</span>
-              <span className="text-amber-700 font-mono-tabular whitespace-nowrap">
+              <span className="font-semibold text-[#64390C]">{activeAlert.label}</span>
+              <span className="text-[#8A5316] font-mono-tabular whitespace-nowrap">
                 {activeAlert.valueText} · {formatClockTime(activeAlert.timestamp)}
               </span>
             </div>
@@ -1733,7 +1740,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           <button
             type="button"
             onClick={() => setActiveAlert(null)}
-            className="shrink-0 min-h-[38px] px-3 rounded-lg bg-white border border-amber-200 hover:bg-amber-100 text-amber-900 font-medium cursor-pointer whitespace-nowrap"
+            className="shrink-0 min-h-[38px] px-3 rounded-xl bg-white border border-[#E8C58E] hover:bg-[#FDEBD2] text-[#7C4A12] font-medium cursor-pointer whitespace-nowrap"
           >
             Dismiss
           </button>
@@ -1764,13 +1771,13 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       </div>
 
       {/* Slim Visual Sound & Motion Meter + Calm Activity Status */}
-      <div className="rounded-2xl bg-white border border-slate-200 px-4 py-3.5 space-y-3">
+      <div className="rounded-3xl bg-white border border-[#E3E8E2] shadow-[0_6px_24px_-8px_rgba(29,41,39,0.06)] px-5 py-4 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs">
             <span className={`w-2 h-2 rounded-full ${activityDotColor}`} aria-hidden="true" />
             <span className={`font-semibold ${activityToneText}`}>{nurseryActivity.label}</span>
-            <span className="text-slate-400" aria-hidden="true">·</span>
-            <span className="text-slate-500">
+            <span className="text-[#C8D1CA]" aria-hidden="true">·</span>
+            <span className="text-[#62706D]">
               {talkStage === 'connecting'
                 ? 'Connecting microphone…'
                 : talking
@@ -1785,15 +1792,15 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             </span>
           </div>
           {personSeenText && (
-            <span className="text-xs font-medium text-slate-600 tabular-nums">{personSeenText}</span>
+            <span className="text-xs font-medium text-[#2F3D3A] tabular-nums">{personSeenText}</span>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-6">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-medium text-slate-600">Nursery sound</span>
-              <span className="font-mono-tabular text-slate-500">
+              <span className="font-medium text-[#5B6966]">Nursery sound</span>
+              <span className="font-mono-tabular text-[#62706D]">
                 {!status?.cameraRunning
                   ? '—'
                   : !nurseryAudioActive
@@ -1811,15 +1818,15 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={status?.cameraRunning && nurseryAudioActive ? soundLevel : 0}
-              className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden"
+              className="h-2 w-full rounded-full bg-[#EFF2EE] overflow-hidden"
             >
               <div
                 className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
                   soundLevel >= 35
-                    ? 'bg-amber-500'
+                    ? 'bg-[#E2A453]'
                     : soundLevel >= 14
-                      ? 'bg-teal-500'
-                      : 'bg-emerald-500'
+                      ? 'bg-[#289288]'
+                      : 'bg-[#5CB0A6]'
                 }`}
                 style={{ transform: `scaleX(${soundFillRatio})` }}
               />
@@ -1828,8 +1835,8 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-medium text-slate-600">Crib motion</span>
-              <span className="font-mono-tabular text-slate-500">
+              <span className="font-medium text-[#5B6966]">Crib motion</span>
+              <span className="font-mono-tabular text-[#62706D]">
                 {!status?.cameraRunning
                   ? '—'
                   : motionLevel >= 25
@@ -1845,15 +1852,15 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={status?.cameraRunning ? motionLevel : 0}
-              className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden"
+              className="h-2 w-full rounded-full bg-[#EFF2EE] overflow-hidden"
             >
               <div
                 className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
                   motionLevel >= 25
-                    ? 'bg-amber-500'
+                    ? 'bg-[#E2A453]'
                     : motionLevel >= 8
-                      ? 'bg-sky-500'
-                      : 'bg-sky-400'
+                      ? 'bg-[#5BA4CF]'
+                      : 'bg-[#84BEE0]'
                 }`}
                 style={{ transform: `scaleX(${motionFillRatio})` }}
               />
@@ -1862,38 +1869,38 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         </div>
 
         {showStreamStats && (
-          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500 font-mono-tabular">
+          <div className="pt-2.5 border-t border-[#EFF2EE] flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#62706D] font-mono-tabular">
             <span>
               Video{' '}
-              <strong className="text-slate-900 font-semibold">
+              <strong className="text-[#1D2927] font-semibold">
                 {frameMeta?.videoFps ?? status?.videoFps ?? 0}
               </strong>{' '}
               fps
             </span>
-            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span aria-hidden="true" className="text-[#C8D1CA]">·</span>
             <span>
               Det{' '}
-              <strong className="text-slate-900 font-semibold">
+              <strong className="text-[#1D2927] font-semibold">
                 {frameMeta?.detectionFps ?? status?.detectionFps ?? 0}
               </strong>{' '}
               /s
             </span>
-            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span aria-hidden="true" className="text-[#C8D1CA]">·</span>
             <span>
               Inference{' '}
-              <strong className="text-slate-900 font-semibold">
+              <strong className="text-[#1D2927] font-semibold">
                 {frameMeta?.inferenceMs !== null && frameMeta?.inferenceMs !== undefined
                   ? `${frameMeta.inferenceMs} ms`
                   : '—'}
               </strong>
             </span>
-            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span aria-hidden="true" className="text-[#C8D1CA]">·</span>
             <span>{frameMeta?.accelerator ?? status?.accelerator ?? 'Off'}</span>
           </div>
         )}
       </div>
 
-      {/* 4 Essential Bedside Controls + Display Popover */}
+      {/* Essential Bedside Controls + Display Popover */}
       <div ref={displayMenuRef} className="relative">
         {displayMenuOpen && (
           <div className="mb-2.5 flex justify-end">
@@ -1908,12 +1915,12 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             disabled={!canListenAudio}
             aria-pressed={!audioMuted && canListenAudio}
             title={!canListenAudio ? audioDisabledTitle : audioMuted ? 'Unmute nursery audio' : 'Mute nursery audio'}
-            className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
+            className={`min-h-[44px] px-4 py-2 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
               !canListenAudio
-                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                ? 'bg-[#EFF2EE] border-[#E3E8E2] text-[#98A6A3] cursor-not-allowed'
                 : !audioMuted
-                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800 cursor-pointer'
-                  : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 cursor-pointer'
+                  ? 'bg-[#EBF5F3] border-[#B4D8D2] text-[#174E4A] cursor-pointer'
+                  : 'bg-white border-[#E1E6DF] text-[#2F3D3A] hover:bg-[#F8FAF7] cursor-pointer'
             }`}
           >
             {audioMuted || !canListenAudio ? (
@@ -1964,12 +1971,12 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             onBlur={() => {
               if (talkWantedRef.current) stopTalking();
             }}
-            className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors select-none touch-none ${
+            className={`min-h-[44px] px-4 py-2 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors select-none touch-none ${
               !canPushToTalk
-                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                ? 'bg-[#EFF2EE] border-[#E3E8E2] text-[#98A6A3] cursor-not-allowed'
                 : talking
-                  ? 'bg-teal-700 border-teal-700 text-white shadow-xs cursor-pointer'
-                  : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 cursor-pointer'
+                  ? 'bg-[#1E6868] border-[#1E6868] text-white shadow-[0_4px_14px_-4px_rgba(30,104,104,0.45)] cursor-pointer'
+                  : 'bg-white border-[#E1E6DF] text-[#2F3D3A] hover:bg-[#F8FAF7] cursor-pointer'
             }`}
           >
             <Mic className="w-4 h-4 shrink-0" />
@@ -1982,10 +1989,10 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             type="button"
             onClick={() => setAlertsEnabled((v) => !v)}
             aria-pressed={alertsEnabled}
-            className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+            className={`min-h-[44px] px-4 py-2 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
               alertsEnabled
-                ? 'bg-amber-50 border-amber-300 text-amber-800'
-                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                ? 'bg-[#FFF6E9] border-[#E8C58E] text-[#8A5316]'
+                : 'bg-white border-[#E1E6DF] text-[#2F3D3A] hover:bg-[#F8FAF7]'
             }`}
           >
             {alertsEnabled ? (
@@ -2001,12 +2008,12 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             onClick={() => void handleTorchToggle()}
             disabled={torchDisabled}
             aria-pressed={Boolean(status?.torchOn)}
-            className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
+            className={`min-h-[44px] px-4 py-2 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
               !status?.cameraRunning || !status?.torchSupported
-                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                ? 'bg-[#EFF2EE] border-[#E3E8E2] text-[#98A6A3] cursor-not-allowed'
                 : status.torchOn
-                  ? 'bg-amber-50 border-amber-300 text-amber-800 cursor-pointer'
-                  : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 cursor-pointer'
+                  ? 'bg-[#FFF6E9] border-[#E8C58E] text-[#8A5316] cursor-pointer'
+                  : 'bg-white border-[#E1E6DF] text-[#2F3D3A] hover:bg-[#F8FAF7] cursor-pointer'
             }`}
           >
             <Flashlight className="w-4 h-4 shrink-0" />
@@ -2019,7 +2026,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               setDisplayMenuOpen(false);
               void toggleFullscreen();
             }}
-            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-800 flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+            className="min-h-[44px] px-4 py-2 rounded-2xl bg-white border border-[#E1E6DF] hover:bg-[#F8FAF7] text-xs font-semibold text-[#2F3D3A] flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
           >
             <Maximize2 className="w-4 h-4 shrink-0" />
             <span>Full screen</span>
@@ -2030,10 +2037,10 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             onClick={() => setDisplayMenuOpen((v) => !v)}
             aria-expanded={displayMenuOpen}
             aria-haspopup="dialog"
-            className={`col-span-2 sm:col-span-1 sm:ml-auto min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+            className={`col-span-2 sm:col-span-1 sm:ml-auto min-h-[44px] px-4 py-2 rounded-2xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
               displayMenuOpen || zoom > 1 || showStreamStats
-                ? 'bg-teal-50 border-teal-300 text-teal-800'
-                : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+                ? 'bg-[#EBF5F3] border-[#B4D8D2] text-[#174E4A]'
+                : 'bg-[#EDF1EC] border-[#DCE3DA] text-[#2F3D3A] hover:bg-[#E2E8E1]'
             }`}
           >
             <SlidersHorizontal className="w-4 h-4 shrink-0" />
@@ -2045,26 +2052,26 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       {activityLog.length > 0 && (
         <section
           aria-label="Recent nursery activity"
-          className="rounded-2xl bg-white border border-slate-200 px-5 py-4 space-y-2.5"
+          className="rounded-3xl bg-white border border-[#E3E8E2] shadow-[0_6px_24px_-8px_rgba(29,41,39,0.06)] px-5 py-4 space-y-2.5"
         >
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-semibold text-slate-900">Recent nursery activity</h2>
+            <h2 className="text-xs font-semibold text-[#1D2927]">Recent nursery activity</h2>
             <button
               type="button"
               onClick={() => setActivityLog([])}
-              className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+              className="text-xs text-[#62706D] hover:text-[#1D2927] cursor-pointer"
             >
               Clear
             </button>
           </div>
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-[#EFF2EE]">
             {activityLog.map((item) => (
               <div
                 key={item.id}
                 className="py-2 flex items-center justify-between gap-3 text-xs font-mono-tabular"
               >
-                <span className="text-slate-700 font-sans font-medium">{item.label}</span>
-                <span className="text-slate-500 shrink-0">
+                <span className="text-[#2F3D3A] font-sans font-medium">{item.label}</span>
+                <span className="text-[#62706D] shrink-0">
                   {item.valueText} · {formatClockTime(item.timestamp)}
                 </span>
               </div>
@@ -2074,13 +2081,13 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       )}
 
       {(streamError || talkError) && (
-        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+        <div role="status" className="rounded-2xl border border-[#E8C58E] bg-[#FFF6E9] p-3 text-xs text-[#7C4A12]">
           {talkError || streamError}
         </div>
       )}
 
       {!talkError && !streamError && talkNotice && (
-        <div role="status" className="rounded-xl border border-teal-200 bg-teal-50 p-3 text-xs text-teal-900">
+        <div role="status" className="rounded-2xl border border-[#B4D8D2] bg-[#EBF5F3] p-3 text-xs text-[#174E4A]">
           {talkNotice}
         </div>
       )}

@@ -33,7 +33,7 @@ interface CanvasPreviewProps {
 }
 
 const GROUP_COLORS: Record<DetectionGroupId, { stroke: string; fill: string; text: string }> = {
-  person: { stroke: '#0D9488', fill: 'rgba(13, 148, 136, 0.94)', text: '#FFFFFF' },
+  person: { stroke: '#289288', fill: 'rgba(30, 104, 104, 0.94)', text: '#FFFFFF' },
 };
 
 let sharedHeatCanvas: HTMLCanvasElement | null = null;
@@ -191,12 +191,12 @@ export function drawDetectionsOnCanvas(
   motionHeatmap?: MotionHeatmapGrid | null,
 ): void {
   if (!source || srcW <= 0 || srcH <= 0) {
-    ctx.fillStyle = '#F1F5F9';
+    ctx.fillStyle = '#EFF2EE';
     ctx.fillRect(0, 0, canvasW, canvasH);
     return;
   }
 
-  ctx.fillStyle = '#0F172A';
+  ctx.fillStyle = '#141D1C';
   ctx.fillRect(0, 0, canvasW, canvasH);
 
   // Fit source inside canvas preserving aspect ratio (contain / letterbox)
@@ -554,9 +554,11 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = ({
       ref={containerRef}
       className={`relative overflow-hidden transition-colors ${
         fullViewport
-          ? 'w-full h-full rounded-none border-0 bg-black'
-          : `w-full aspect-[4/3] rounded-2xl border ${
-              hasFrame ? 'bg-slate-900 border-slate-300' : 'bg-slate-100 border-slate-200'
+          ? 'w-full h-full rounded-none border-0 bg-[#0B100F]'
+          : `w-full aspect-[4/3] rounded-3xl border ${
+              hasFrame
+                ? 'bg-[#141D1C] border-[#CBD5CC] shadow-[0_10px_30px_-10px_rgba(29,41,39,0.16)]'
+                : 'bg-[#EFF2EE] border-[#DDE3DC]'
             }`
       } ${className}`}
     >
@@ -572,7 +574,7 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = ({
           muted={audioMuted}
           className={
             videoStream && hasFrame
-              ? 'block w-full h-full object-contain bg-slate-900'
+              ? 'block w-full h-full object-contain bg-[#141D1C]'
               : 'hidden'
           }
         />
@@ -591,14 +593,14 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = ({
       </div>
       {!hasFrame && (
         <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center pointer-events-none">
-          <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200 shadow-xs flex items-center justify-center mb-3 text-teal-600">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+          <div className="w-14 h-14 rounded-2xl bg-[#EBF5F3] border border-[#CFE4DF] shadow-[0_4px_14px_-4px_rgba(30,104,104,0.14)] flex items-center justify-center mb-3.5 text-[#1E6868]">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
               <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
               <circle cx="12" cy="13" r="4" />
             </svg>
           </div>
-          <p className="text-sm font-semibold text-slate-900">{emptyTitle}</p>
-          <p className="mt-1 text-xs text-slate-500 max-w-xs leading-relaxed">{emptySubtitle}</p>
+          <p className="text-sm font-semibold text-[#1D2927]">{emptyTitle}</p>
+          <p className="mt-1 text-xs text-[#62706D] max-w-xs leading-relaxed">{emptySubtitle}</p>
         </div>
       )}
     </div>
