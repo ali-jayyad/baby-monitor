@@ -1,0 +1,1551 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_MONITOR_SETTINGS,
+  RESOLUTION_PRESETS,
+  clampConfidence,
+  clampSensitivity,
+  filterDetections,
+  type AcceleratorKind,
+  type DetectionGroupId,
+  type FilteredDetectionBox,
+  type FrameMetadata,
+  type MonitorSettings,
+  type MonitorStatusSnapshot,
+  type MotionHeatmapGrid,
+  type RawDetectionBox,
+} from '../shared/coco';
+import { PairingManager, type PairingStateSnapshot } from '../shared/pairing';
+import { YOLO_MODEL_LABEL, Yolo26Detector } from '../services/yoloDetector';
+import { CanvasMotionSampler } from '../services/motionHeatmap';
+import {
+  createPeerConnection,
+  waitForIceGathering,
+} from '../services/serverlessRtc';
+import {
+  closeMonitorSignalRoom,
+  createSignalId,
+  parseIceCandidates,
+  registerMonitorSignalRoom,
+  rejectMonitorPeer,
+  subscribePeerDoc,
+  subscribeRoomPeers,
+  updateMonitorIce,
+  updatePeerStatus,
+  writeMonitorOffer,
+  type SignalPeerDoc,
+} from '../services/firebaseSignaling';
+import { computeAudioLevelPercent } from '../shared/alerts';
+import type { LiveOverlayState } from '../components/CanvasPreview';
+
+const SETTINGS_STORAGE_KEY = 'local_nest_settings_v1';
+const UI_TELEMETRY_INTERVAL_MS = 250; // 4 Hz React HUD updates
+const META_SEND_INTERVAL_MS = 66; // ~15 Hz metadata over unreliable DataChannel
+const CALM_INFERENCE_INTERVAL_MS = 900; // ~1 Hz YOLO heartbeat when scene motion < 3%
+
+function loadSavedSettings(): MonitorSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_MONITOR_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<MonitorSettings>;
+    return {
+      detectionEnabled:
+        typeof parsed.detectionEnabled === 'boolean'
+          ? parsed.detectionEnabled
+          : DEFAULT_MONITOR_SETTINGS.detectionEnabled,
+      motionHeatmapEnabled:
+        typeof parsed.motionHeatmapEnabled === 'boolean'
+          ? parsed.motionHeatmapEnabled
+          : DEFAULT_MONITOR_SETTINGS.motionHeatmapEnabled,
+      motionSensitivity: clampSensitivity(
+        typeof parsed.motionSensitivity === 'number'
+          ? parsed.motionSensitivity
+          : DEFAULT_MONITOR_SETTINGS.motionSensitivity,
+      ),
+      audioEnabled:
+        typeof parsed.audioEnabled === 'boolean'
+          ? parsed.audioEnabled
+          : DEFAULT_MONITOR_SETTINGS.audioEnabled,
+      overlayMode:
+        parsed.overlayMode === 'exact' || parsed.overlayMode === 'smooth'
+          ? parsed.overlayMode
+          : DEFAULT_MONITOR_SETTINGS.overlayMode,
+      resolution:
+        parsed.resolution === 'low' || parsed.resolution === 'medium' || parsed.resolution === 'high'
+          ? parsed.resolution
+          : DEFAULT_MONITOR_SETTINGS.resolution,
+      frameRateMode:
+        parsed.frameRateMode === 'fixed30' || parsed.frameRateMode === 'auto'
+          ? parsed.frameRateMode
+          : DEFAULT_MONITOR_SETTINGS.frameRateMode,
+      cameraFacing:
+        parsed.cameraFacing === 'user' || parsed.cameraFacing === 'environment'
+          ? parsed.cameraFacing
+          : DEFAULT_MONITOR_SETTINGS.cameraFacing,
+      groups: {
+        person:
+          typeof parsed.groups?.person === 'boolean'
+            ? parsed.groups.person
+            : DEFAULT_MONITOR_SETTINGS.groups.person,
+      },
+      minConfidence: clampConfidence(
+        typeof parsed.minConfidence === 'number'
+          ? parsed.minConfidence
+          : DEFAULT_MONITOR_SETTINGS.minConfidence,
+      ),
+    };
+  } catch {
+    return DEFAULT_MONITOR_SETTINGS;
+  }
+}
+
+interface RtcPeerEntry {
+  sessionId: string;
+  peerId: string;
+  roomCode: string;
+  token: string;
+  pc: RTCPeerConnection;
+  ctrlDc: RTCDataChannel | null;
+  metaDc: RTCDataChannel | null;
+  videoSender: RTCRtpSender | null;
+  audioSender: RTCRtpSender | null;
+  appliedViewerIceCount: number;
+  remoteDescriptionSet: boolean;
+  unsubSignal: (() => void) | null;
+  handshakeTimer: number | null;
+}
+
+export interface MonitorController {
+  settings: MonitorSettings;
+  cameraRunning: boolean;
+  sourceKind: 'camera' | 'none';
+  torchSupported: boolean;
+  torchOn: boolean;
+  torchPending: boolean;
+  audioSupported: boolean;
+  soundLevel: number;
+  wakeLockActive: boolean;
+  modelState: 'idle' | 'loading' | 'ready' | 'error';
+  modelError: string | null;
+  cameraError: string | null;
+  backgroundNotice: string | null;
+  accelerator: AcceleratorKind;
+  videoFps: number;
+  detectionFps: number;
+  inferenceMs: number | null;
+  motionLevel: number;
+  motionHeatmap: MotionHeatmapGrid | null;
+  activeSourceElement: HTMLVideoElement | null;
+  liveOverlayRef: React.RefObject<LiveOverlayState | null>;
+  frameWidth: number;
+  frameHeight: number;
+  renderRevision: number;
+  filteredDetections: FilteredDetectionBox[];
+  pairingState: PairingStateSnapshot;
+  pairingError: string | null;
+  signalConnected: boolean;
+  companionUrl: string;
+  startMonitor: () => Promise<void>;
+  stopMonitor: (reasonNotice?: string | null) => void;
+  toggleTorch: () => Promise<void>;
+  updateSettings: (updater: (prev: MonitorSettings) => MonitorSettings) => void;
+  toggleGroup: (group: DetectionGroupId) => void;
+  clearMotionHeatmap: () => void;
+  regenerateCode: () => void;
+  revokeCompanion: (sessionId: string) => void;
+  revokeAllCompanions: () => void;
+}
+
+export function useMonitorController(): MonitorController {
+  const [settings, setSettings] = useState<MonitorSettings>(() => loadSavedSettings());
+  const settingsRef = useRef<MonitorSettings>(settings);
+
+  const [cameraRunning, setCameraRunning] = useState(false);
+  const [sourceKind, setSourceKind] = useState<'camera' | 'none'>('none');
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [torchPending, setTorchPending] = useState(false);
+  const [audioSupported, setAudioSupported] = useState(false);
+  const [soundLevel, setSoundLevel] = useState(0);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const [modelState, setModelState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [modelError, setModelError] = useState<string | null>(null);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [backgroundNotice, setBackgroundNotice] = useState<string | null>(null);
+  const [accelerator, setAccelerator] = useState<AcceleratorKind>('Off');
+
+  const [videoFps, setVideoFps] = useState(0);
+  const [detectionFps, setDetectionFps] = useState(0);
+  const [inferenceMs, setInferenceMs] = useState<number | null>(null);
+  const [motionLevel, setMotionLevel] = useState(0);
+  const [motionHeatmap, setMotionHeatmap] = useState<MotionHeatmapGrid | null>(null);
+  const [frameWidth, setFrameWidth] = useState(0);
+  const [frameHeight, setFrameHeight] = useState(0);
+  const [rawDetections, setRawDetections] = useState<RawDetectionBox[]>([]);
+
+  const pairingManagerRef = useRef<PairingManager>(new PairingManager());
+  const [pairingState, setPairingState] = useState<PairingStateSnapshot>(() =>
+    pairingManagerRef.current.getSnapshot(),
+  );
+  const [pairingError, setPairingError] = useState<string | null>(null);
+  const [signalConnected, setSignalConnected] = useState(false);
+
+  const monitorIdRef = useRef<string>(createSignalId('mon'));
+  const activeRoomCodeRef = useRef<string | null>(null);
+  const handledPeersRef = useRef<Set<string>>(new Set());
+  const rtcPeersRef = useRef<Map<string, RtcPeerEntry>>(new Map()); // keyed by sessionId
+  const peerIdToSessionRef = useRef<Map<string, string>>(new Map());
+
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const videoTrackRef = useRef<MediaStreamTrack | null>(null);
+  const audioTrackRef = useRef<MediaStreamTrack | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const audioSamplesRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const latestSoundRef = useRef(0);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const detectorRef = useRef<Yolo26Detector | null>(null);
+  const motionSamplerRef = useRef<CanvasMotionSampler>(new CanvasMotionSampler());
+  const latestMotionRef = useRef<{ level: number; heatmap: MotionHeatmapGrid | null }>({
+    level: 0,
+    heatmap: null,
+  });
+  const liveOverlayRef = useRef<LiveOverlayState | null>(null);
+
+  const runningRef = useRef(false);
+  const sourceKindRef = useRef<'camera' | 'none'>('none');
+  const generationRef = useRef(0);
+  const rafIdRef = useRef<number | null>(null);
+
+  const latestRawRef = useRef<{
+    boxes: RawDetectionBox[];
+    timestamp: number;
+    generation: number;
+    inferenceMs: number | null;
+  }>({ boxes: [], timestamp: 0, generation: 0, inferenceMs: null });
+
+  const frameTimestampsRef = useRef<number[]>([]);
+  const detectionTimestampsRef = useRef<number[]>([]);
+  const lastUiSyncTimeRef = useRef(0);
+  const lastInferenceStartRef = useRef(0);
+  const lastMetaSendTimeRef = useRef(0);
+  const lastMetaDetTimestampRef = useRef<number | null>(null);
+  const pairedSessionCountRef = useRef(0);
+  const knownFrameDimsRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+
+  useEffect(() => {
+    pairedSessionCountRef.current = pairingState.sessions.length;
+  }, [pairingState.sessions.length]);
+
+  const statusSnapshotRef = useRef<MonitorStatusSnapshot>({
+    version: '1.0',
+    cameraRunning: false,
+    sourceKind: 'none',
+    torchSupported: false,
+    torchOn: false,
+    torchPending: false,
+    audioSupported: false,
+    streamReady: false,
+    modelState: 'idle',
+    modelName: YOLO_MODEL_LABEL,
+    modelError: null,
+    cameraError: null,
+    accelerator: 'Off',
+    videoFps: 0,
+    detectionFps: 0,
+    inferenceMs: null,
+    soundLevel: 0,
+    lastFrameTimestamp: null,
+    settings,
+    transports: ['webrtc-media'],
+  });
+
+  const syncPairingSnapshot = useCallback(() => {
+    const snap = pairingManagerRef.current.getSnapshot();
+    pairedSessionCountRef.current = snap.sessions.length;
+    setPairingState(snap);
+  }, []);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // ignore storage quota error
+    }
+    if (liveOverlayRef.current) {
+      liveOverlayRef.current = {
+        ...liveOverlayRef.current,
+        detections: filterDetections(latestRawRef.current.boxes, settings),
+        motionHeatmap: settings.motionHeatmapEnabled ? latestMotionRef.current.heatmap : null,
+      };
+    }
+  }, [settings]);
+
+  const filteredDetections = useMemo(
+    () => filterDetections(rawDetections, settings),
+    [rawDetections, settings],
+  );
+
+  const pushStatusToPeers = useCallback((override?: Partial<MonitorStatusSnapshot>) => {
+    const next: MonitorStatusSnapshot = {
+      ...statusSnapshotRef.current,
+      ...override,
+      settings: settingsRef.current,
+    };
+    statusSnapshotRef.current = next;
+    const jsonMsg = JSON.stringify({ type: 'status', payload: next });
+
+    for (const peer of rtcPeersRef.current.values()) {
+      if (peer.ctrlDc && peer.ctrlDc.readyState === 'open') {
+        peer.ctrlDc.send(jsonMsg);
+      }
+    }
+  }, []);
+
+  // Push discrete status changes immediately; high-frequency FPS/motion/sound metrics piggyback on metaDc
+  useEffect(() => {
+    pushStatusToPeers({
+      cameraRunning,
+      sourceKind,
+      torchSupported,
+      torchOn,
+      torchPending,
+      audioSupported,
+      streamReady: cameraRunning && frameWidth > 0,
+      modelState,
+      modelError,
+      cameraError,
+      accelerator,
+    });
+  }, [
+    cameraRunning,
+    sourceKind,
+    torchSupported,
+    torchOn,
+    torchPending,
+    audioSupported,
+    frameWidth,
+    modelState,
+    modelError,
+    cameraError,
+    accelerator,
+    settings,
+    pushStatusToPeers,
+  ]);
+
+  const syncRtcMediaTracks = useCallback(
+    async (videoTrack: MediaStreamTrack | null, audioTrack: MediaStreamTrack | null) => {
+      const updates: Promise<void>[] = [];
+      for (const peer of rtcPeersRef.current.values()) {
+        if (peer.videoSender) {
+          updates.push(
+            peer.videoSender.replaceTrack(videoTrack).catch(() => {
+              // ignore closed sender errors
+            }),
+          );
+        }
+        if (peer.audioSender) {
+          updates.push(
+            peer.audioSender.replaceTrack(audioTrack).catch(() => {
+              // ignore closed sender errors
+            }),
+          );
+        }
+      }
+      if (updates.length > 0) {
+        await Promise.all(updates);
+      }
+    },
+    [],
+  );
+
+  const cleanupAudioAnalyser = useCallback(() => {
+    analyserRef.current = null;
+    audioSamplesRef.current = null;
+    latestSoundRef.current = 0;
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+  }, []);
+
+  const setupAudioAnalyser = useCallback(
+    (audioTrack: MediaStreamTrack | null) => {
+      cleanupAudioAnalyser();
+      if (!audioTrack || typeof window === 'undefined') return;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      try {
+        const ctx = new AudioCtx();
+        const stream = new MediaStream([audioTrack]);
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.6;
+        source.connect(analyser);
+        audioCtxRef.current = ctx;
+        analyserRef.current = analyser;
+        audioSamplesRef.current = new Uint8Array(
+          new ArrayBuffer(analyser.frequencyBinCount),
+        );
+      } catch {
+        cleanupAudioAnalyser();
+      }
+    },
+    [cleanupAudioAnalyser],
+  );
+
+  const releaseWakeLock = useCallback(async () => {
+    const sentinel = wakeLockRef.current;
+    wakeLockRef.current = null;
+    setWakeLockActive(false);
+    if (sentinel) {
+      await sentinel.release().catch(() => {});
+    }
+  }, []);
+
+  const acquireWakeLock = useCallback(async () => {
+    if (typeof navigator === 'undefined') return;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+    };
+    if (!nav.wakeLock?.request) return;
+    try {
+      const sentinel = await nav.wakeLock.request('screen');
+      wakeLockRef.current = sentinel;
+      setWakeLockActive(true);
+    } catch {
+      setWakeLockActive(false);
+    }
+  }, []);
+
+  const applyTorchHardware = useCallback(async (desired: boolean): Promise<boolean> => {
+    const track = videoTrackRef.current;
+    if (!track || !runningRef.current) {
+      throw new Error('Camera monitor is not running.');
+    }
+    const caps = (track.getCapabilities?.() ?? {}) as { torch?: boolean };
+    if (!caps.torch) {
+      setTorchSupported(false);
+      setTorchOn(false);
+      throw new Error('Flashlight is not supported by this browser or lens.');
+    }
+    setTorchPending(true);
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: desired } as MediaTrackConstraintSet],
+      });
+      const applied = (track.getSettings?.() as { torch?: boolean } | undefined)?.torch;
+      const confirmed = typeof applied === 'boolean' ? applied : desired;
+      setTorchOn(confirmed);
+      return confirmed;
+    } finally {
+      setTorchPending(false);
+    }
+  }, []);
+
+  const handleIncomingTorchCommand = useCallback(
+    async (
+      desired: boolean,
+      reply: (payload: { status: MonitorStatusSnapshot; error?: string }) => void,
+    ) => {
+      try {
+        const confirmed = await applyTorchHardware(desired);
+        const nextStatus = {
+          ...statusSnapshotRef.current,
+          torchOn: confirmed,
+          torchPending: false,
+        };
+        statusSnapshotRef.current = nextStatus;
+        pushStatusToPeers(nextStatus);
+        reply({ status: nextStatus });
+      } catch (err) {
+        reply({
+          status: statusSnapshotRef.current,
+          error: err instanceof Error ? err.message : 'Torch command failed',
+        });
+      }
+    },
+    [applyTorchHardware, pushStatusToPeers],
+  );
+
+  const closeAllRtcPeers = useCallback(() => {
+    for (const peer of rtcPeersRef.current.values()) {
+      if (peer.handshakeTimer !== null) {
+        window.clearTimeout(peer.handshakeTimer);
+      }
+      peer.unsubSignal?.();
+      try {
+        peer.metaDc?.close();
+        peer.ctrlDc?.close();
+        peer.pc.close();
+      } catch {
+        // ignore
+      }
+    }
+    rtcPeersRef.current.clear();
+    peerIdToSessionRef.current.clear();
+  }, []);
+
+  const revokeAllCompanions = useCallback(() => {
+    for (const peer of rtcPeersRef.current.values()) {
+      void updatePeerStatus(peer.roomCode, peer.peerId, 'closed');
+    }
+    pairingManagerRef.current.revokeAll();
+    closeAllRtcPeers();
+    syncPairingSnapshot();
+  }, [closeAllRtcPeers, syncPairingSnapshot]);
+
+  const revokeCompanion = useCallback(
+    (sessionId: string) => {
+      pairingManagerRef.current.revokeById(sessionId);
+      const rtc = rtcPeersRef.current.get(sessionId);
+      if (rtc) {
+        if (rtc.handshakeTimer !== null) {
+          window.clearTimeout(rtc.handshakeTimer);
+        }
+        rtc.unsubSignal?.();
+        void updatePeerStatus(rtc.roomCode, rtc.peerId, 'closed');
+        peerIdToSessionRef.current.delete(rtc.peerId);
+        try {
+          rtc.metaDc?.close();
+          rtc.ctrlDc?.close();
+          rtc.pc.close();
+        } catch {
+          // ignore
+        }
+        rtcPeersRef.current.delete(sessionId);
+      }
+      syncPairingSnapshot();
+    },
+    [syncPairingSnapshot],
+  );
+
+  const regenerateCode = useCallback(() => {
+    pairingManagerRef.current.regenerateCode();
+    syncPairingSnapshot();
+  }, [syncPairingSnapshot]);
+
+  const handleIncomingViewerJoin = useCallback(
+    async (roomCode: string, peerDoc: SignalPeerDoc) => {
+      const peerId = peerDoc.peerId;
+      const res = pairingManagerRef.current.attemptPair(
+        roomCode,
+        peerDoc.peerLabel || 'Wi-Fi Companion',
+      );
+      syncPairingSnapshot();
+
+      if (!res.ok) {
+        await rejectMonitorPeer(roomCode, peerId, res.error).catch(() => {});
+        return;
+      }
+
+      setPairingError(null);
+      const sessionId = res.session.id;
+      const pc = createPeerConnection();
+      // Reliable ordered channel for status, torch control, and session lifecycle
+      const ctrlDc = pc.createDataChannel('local_nest_ctrl', { ordered: true });
+      // Unordered drop-on-loss channel for telemetry & overlays (zero head-of-line blocking)
+      const metaDc = pc.createDataChannel('local_nest_meta', {
+        ordered: false,
+        maxRetransmits: 0,
+      });
+
+      let videoSender: RTCRtpSender | null = null;
+      let audioSender: RTCRtpSender | null = null;
+      if (streamRef.current && videoTrackRef.current) {
+        videoSender = pc.addTrack(videoTrackRef.current, streamRef.current);
+      } else {
+        videoSender = pc.addTransceiver('video', { direction: 'sendonly' }).sender;
+      }
+      if (streamRef.current && audioTrackRef.current) {
+        audioSender = pc.addTrack(audioTrackRef.current, streamRef.current);
+      } else {
+        audioSender = pc.addTransceiver('audio', { direction: 'sendonly' }).sender;
+      }
+
+      const localIce: RTCIceCandidateInit[] = [];
+      let sentIceCount = 0;
+      let offerSent = false;
+      let iceFlushTimer: number | null = null;
+      let latestViewerIce: string[] = [];
+
+      const flushLocalIce = () => {
+        if (!offerSent || localIce.length <= sentIceCount) return;
+        const capped = localIce.slice(0, 30);
+        sentIceCount = capped.length;
+        void updateMonitorIce(roomCode, peerId, capped);
+      };
+
+      const entry: RtcPeerEntry = {
+        sessionId,
+        peerId,
+        roomCode,
+        token: res.token,
+        pc,
+        ctrlDc,
+        metaDc,
+        videoSender,
+        audioSender,
+        appliedViewerIceCount: 0,
+        remoteDescriptionSet: false,
+        unsubSignal: null,
+        handshakeTimer: null,
+      };
+      rtcPeersRef.current.set(sessionId, entry);
+      peerIdToSessionRef.current.set(peerId, sessionId);
+
+      entry.handshakeTimer = window.setTimeout(() => {
+        if (ctrlDc.readyState !== 'open') {
+          revokeCompanion(sessionId);
+        }
+      }, 30_000);
+
+      pc.onicecandidate = (iceEvt) => {
+        if (!iceEvt.candidate) {
+          flushLocalIce();
+          return;
+        }
+        if (localIce.length < 30) {
+          localIce.push(iceEvt.candidate.toJSON());
+        }
+        if (offerSent && localIce.length > sentIceCount) {
+          if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+          iceFlushTimer = window.setTimeout(() => {
+            iceFlushTimer = null;
+            flushLocalIce();
+          }, 200);
+        }
+      };
+
+      ctrlDc.binaryType = 'arraybuffer';
+      ctrlDc.onopen = () => {
+        if (entry.handshakeTimer !== null) {
+          window.clearTimeout(entry.handshakeTimer);
+          entry.handshakeTimer = null;
+        }
+        if (iceFlushTimer !== null) {
+          window.clearTimeout(iceFlushTimer);
+          iceFlushTimer = null;
+        }
+        entry.unsubSignal?.();
+        entry.unsubSignal = null;
+        void updatePeerStatus(roomCode, peerId, 'connected');
+        ctrlDc.send(JSON.stringify({ type: 'status', payload: statusSnapshotRef.current }));
+      };
+
+      ctrlDc.onmessage = (dcEvt) => {
+        if (typeof dcEvt.data !== 'string') return;
+        try {
+          const payload = JSON.parse(dcEvt.data) as {
+            type: string;
+            requestId?: string;
+            on?: boolean;
+          };
+          if (payload.type === 'torch:set' && payload.requestId) {
+            void handleIncomingTorchCommand(Boolean(payload.on), ({ status, error }) => {
+              if (ctrlDc.readyState === 'open') {
+                ctrlDc.send(
+                  JSON.stringify({
+                    type: 'torch:result',
+                    requestId: payload.requestId,
+                    status,
+                    error,
+                  }),
+                );
+              }
+            });
+          } else if (payload.type === 'session:leave') {
+            revokeCompanion(sessionId);
+          }
+        } catch {
+          // ignore
+        }
+      };
+
+      ctrlDc.onclose = () => {
+        if (entry.handshakeTimer !== null) {
+          window.clearTimeout(entry.handshakeTimer);
+          entry.handshakeTimer = null;
+        }
+        entry.unsubSignal?.();
+        entry.unsubSignal = null;
+        if (rtcPeersRef.current.has(sessionId)) {
+          pairingManagerRef.current.revokeById(sessionId);
+          rtcPeersRef.current.delete(sessionId);
+          peerIdToSessionRef.current.delete(peerId);
+          syncPairingSnapshot();
+        }
+      };
+
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await waitForIceGathering(pc, 1800);
+        const offerSdp = pc.localDescription?.sdp || offer.sdp || '';
+        const initialIce = localIce.slice(0, 30);
+        sentIceCount = initialIce.length;
+        await writeMonitorOffer(roomCode, peerId, offerSdp, initialIce);
+        offerSent = true;
+        flushLocalIce();
+
+        let settingRemoteAnswer = false;
+        const applyPendingViewerIce = () => {
+          if (!entry.remoteDescriptionSet || latestViewerIce.length <= entry.appliedViewerIceCount) {
+            return;
+          }
+          const newIce = parseIceCandidates(
+            latestViewerIce.slice(entry.appliedViewerIceCount),
+          );
+          entry.appliedViewerIceCount = latestViewerIce.length;
+          for (const cand of newIce) {
+            void pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          }
+        };
+
+        entry.unsubSignal = subscribePeerDoc(
+          roomCode,
+          peerId,
+          (updated) => {
+            if (!updated || updated.status === 'rejected' || updated.status === 'closed') {
+              revokeCompanion(sessionId);
+              return;
+            }
+            if (Array.isArray(updated.viewerIce)) {
+              latestViewerIce = updated.viewerIce;
+            }
+            if (
+              updated.status === 'answered' &&
+              updated.answerSdp &&
+              !entry.remoteDescriptionSet &&
+              !settingRemoteAnswer
+            ) {
+              settingRemoteAnswer = true;
+              void pc
+                .setRemoteDescription(
+                  new RTCSessionDescription({ type: 'answer', sdp: updated.answerSdp }),
+                )
+                .then(() => {
+                  entry.remoteDescriptionSet = true;
+                  applyPendingViewerIce();
+                })
+                .catch((err) => {
+                  setPairingError(
+                    err instanceof Error ? err.message : 'Failed to apply viewer answer.',
+                  );
+                });
+            } else if (entry.remoteDescriptionSet) {
+              applyPendingViewerIce();
+            }
+          },
+          (err) => {
+            setPairingError(err.message);
+          },
+        );
+      } catch (err) {
+        if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+        setPairingError(err instanceof Error ? err.message : 'Failed to start P2P handshake.');
+        revokeCompanion(sessionId);
+      }
+    },
+    [handleIncomingTorchCommand, revokeCompanion, syncPairingSnapshot],
+  );
+
+  // Firebase Firestore signaling for 6-digit code & QR code WebRTC P2P pairing
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let disposed = false;
+    let unsubPeers: (() => void) | null = null;
+    let retryTimer: number | null = null;
+
+    const currentCode = pairingState.code;
+    const currentExpiresAt = pairingState.codeExpiresAt;
+
+    if (activeRoomCodeRef.current && activeRoomCodeRef.current !== currentCode) {
+      void closeMonitorSignalRoom(activeRoomCodeRef.current);
+    }
+
+    const setupRoom = async () => {
+      if (disposed) return;
+      const reg = await registerMonitorSignalRoom(
+        currentCode,
+        monitorIdRef.current,
+        currentExpiresAt,
+      );
+      if (disposed) return;
+
+      if (!reg.ok) {
+        if (reg.collision) {
+          pairingManagerRef.current.regenerateCode();
+          syncPairingSnapshot();
+          return;
+        }
+        setSignalConnected(false);
+        retryTimer = window.setTimeout(() => {
+          void setupRoom();
+        }, 3000);
+        return;
+      }
+
+      activeRoomCodeRef.current = currentCode;
+      setSignalConnected(true);
+      setPairingError(null);
+
+      unsubPeers = subscribeRoomPeers(
+        currentCode,
+        (peers) => {
+          if (disposed) return;
+          for (const peerDoc of peers) {
+            if (peerDoc.status === 'joining' && !handledPeersRef.current.has(peerDoc.peerId)) {
+              handledPeersRef.current.add(peerDoc.peerId);
+              void handleIncomingViewerJoin(currentCode, peerDoc);
+            }
+          }
+        },
+        (err) => {
+          if (!disposed) {
+            setSignalConnected(false);
+            setPairingError(err.message);
+          }
+        },
+      );
+    };
+
+    void setupRoom();
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible' || disposed) return;
+      void registerMonitorSignalRoom(
+        currentCode,
+        monitorIdRef.current,
+        pairingManagerRef.current.getSnapshot().codeExpiresAt,
+      ).then((res) => {
+        if (!disposed) setSignalConnected(res.ok);
+      });
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      unsubPeers?.();
+    };
+  }, [pairingState.code, pairingState.codeExpiresAt, handleIncomingViewerJoin, syncPairingSnapshot]);
+
+  // Periodically sync expiry state (5-min code expiry) & close room on unmount
+  useEffect(() => {
+    const expiryTimer = window.setInterval(() => {
+      const before = pairingManagerRef.current.getSnapshot().code;
+      const snap = pairingManagerRef.current.getSnapshot();
+      if (snap.code !== before) {
+        syncPairingSnapshot();
+      }
+    }, 15_000);
+
+    return () => {
+      window.clearInterval(expiryTimer);
+      if (activeRoomCodeRef.current) {
+        void closeMonitorSignalRoom(activeRoomCodeRef.current);
+      }
+    };
+  }, [syncPairingSnapshot]);
+
+  const stopMonitor = useCallback(
+    (reasonNotice: string | null = null) => {
+      runningRef.current = false;
+      sourceKindRef.current = 'none';
+      generationRef.current += 1;
+
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+
+      void syncRtcMediaTracks(null, null);
+      cleanupAudioAnalyser();
+      void releaseWakeLock();
+
+      if (streamRef.current) {
+        for (const track of streamRef.current.getTracks()) {
+          track.stop();
+        }
+        streamRef.current = null;
+      }
+      videoTrackRef.current = null;
+      audioTrackRef.current = null;
+
+      if (videoElRef.current) {
+        videoElRef.current.srcObject = null;
+      }
+
+      knownFrameDimsRef.current = { w: 0, h: 0 };
+      liveOverlayRef.current = null;
+
+      setCameraRunning(false);
+      setSourceKind('none');
+      setTorchSupported(false);
+      setTorchOn(false);
+      setTorchPending(false);
+      setAudioSupported(false);
+      setSoundLevel(0);
+      setVideoFps(0);
+      setDetectionFps(0);
+      setInferenceMs(null);
+      setMotionLevel(0);
+      setMotionHeatmap(null);
+      motionSamplerRef.current.reset();
+      latestMotionRef.current = { level: 0, heatmap: null };
+      setFrameWidth(0);
+      setFrameHeight(0);
+      setRawDetections([]);
+      latestRawRef.current = {
+        boxes: [],
+        timestamp: 0,
+        generation: generationRef.current,
+        inferenceMs: null,
+      };
+      frameTimestampsRef.current = [];
+      detectionTimestampsRef.current = [];
+
+      revokeAllCompanions();
+
+      if (reasonNotice !== undefined) {
+        setBackgroundNotice(reasonNotice);
+      }
+    },
+    [cleanupAudioAnalyser, releaseWakeLock, revokeAllCompanions, syncRtcMediaTracks],
+  );
+
+  const ensureModelLoaded = useCallback(async () => {
+    if (!detectorRef.current) {
+      detectorRef.current = new Yolo26Detector();
+    }
+    if (detectorRef.current.isReady) {
+      setModelState('ready');
+      setAccelerator(detectorRef.current.currentAccelerator);
+      return;
+    }
+    setModelState('loading');
+    setModelError(null);
+    try {
+      const accel = await detectorRef.current.load();
+      setAccelerator(accel);
+      setModelState('ready');
+    } catch (err) {
+      setModelState('error');
+      setModelError(
+        err instanceof Error
+          ? `Person detector failed to load (${err.message}). Video stream remains active.`
+          : 'Person detector failed to load. Video stream remains active.',
+      );
+    }
+  }, []);
+
+  const broadcastFrame = useCallback(
+    (
+      _source: HTMLVideoElement | HTMLCanvasElement,
+      width: number,
+      height: number,
+      filtered: FilteredDetectionBox[],
+      detectionTimestamp: number | null,
+      infMs: number | null,
+      vFps: number,
+      dFps: number,
+      mLevel: number,
+      mHeatmap: MotionHeatmapGrid | null,
+    ) => {
+      if (pairedSessionCountRef.current === 0) return;
+
+      let hasMetaChannel = false;
+      for (const peer of rtcPeersRef.current.values()) {
+        if (peer.metaDc && peer.metaDc.readyState === 'open') {
+          hasMetaChannel = true;
+          break;
+        }
+      }
+      if (!hasMetaChannel) return;
+
+      const now = performance.now();
+      const detChanged = detectionTimestamp !== lastMetaDetTimestampRef.current;
+      const shouldSendMeta =
+        detChanged || now - lastMetaSendTimeRef.current >= META_SEND_INTERVAL_MS;
+
+      if (!shouldSendMeta) return;
+
+      const meta: FrameMetadata = {
+        frameTimestamp: Date.now(),
+        detectionTimestamp,
+        width,
+        height,
+        generation: generationRef.current,
+        videoFps: vFps,
+        detectionFps: dFps,
+        inferenceMs: infMs,
+        accelerator: detectorRef.current?.currentAccelerator ?? 'Off',
+        detections: filtered,
+        motionLevel: mLevel,
+        soundLevel: latestSoundRef.current,
+        motionHeatmap: mHeatmap,
+      };
+
+      lastMetaSendTimeRef.current = now;
+      lastMetaDetTimestampRef.current = detectionTimestamp;
+      const json = JSON.stringify({ type: 'meta', payload: meta });
+      for (const peer of rtcPeersRef.current.values()) {
+        if (
+          peer.metaDc &&
+          peer.metaDc.readyState === 'open' &&
+          peer.metaDc.bufferedAmount < 64 * 1024
+        ) {
+          peer.metaDc.send(json);
+        }
+      }
+    },
+    [],
+  );
+
+  const startPipelineLoop = useCallback(() => {
+    const myGen = generationRef.current;
+    let exactInferenceBusy = false;
+
+    const recordDetectionTimestamp = (dNow: number): number => {
+      const tsArr = detectionTimestampsRef.current;
+      while (tsArr.length > 0 && dNow - tsArr[0] > 1000) {
+        tsArr.shift();
+      }
+      tsArr.push(dNow);
+      return tsArr.length;
+    };
+
+    const syncHudIfDue = (
+      nowMs: number,
+      width: number,
+      height: number,
+      currentVideoFps: number,
+      dFps: number,
+      infMs: number | null,
+      boxes: RawDetectionBox[],
+      force = false,
+    ) => {
+      const firstFrame = knownFrameDimsRef.current.w === 0 && width > 0;
+      if (!force && !firstFrame && nowMs - lastUiSyncTimeRef.current < UI_TELEMETRY_INTERVAL_MS) {
+        return;
+      }
+      lastUiSyncTimeRef.current = nowMs;
+      if (knownFrameDimsRef.current.w !== width || knownFrameDimsRef.current.h !== height) {
+        knownFrameDimsRef.current = { w: width, h: height };
+        setFrameWidth(width);
+        setFrameHeight(height);
+      }
+      setVideoFps(currentVideoFps);
+      setDetectionFps(dFps);
+      setInferenceMs(infMs);
+      setRawDetections(boxes);
+      setMotionLevel(latestMotionRef.current.level);
+      setMotionHeatmap(latestMotionRef.current.heatmap);
+      setSoundLevel(latestSoundRef.current);
+    };
+
+    const tick = async () => {
+      if (!runningRef.current || generationRef.current !== myGen) return;
+
+      let source: HTMLVideoElement | null = null;
+      let width = 0;
+      let height = 0;
+
+      const video = videoElRef.current;
+      if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        source = video;
+        width = video.videoWidth;
+        height = video.videoHeight;
+      }
+
+      if (source && width > 0 && height > 0) {
+        const nowMs = performance.now();
+        const frameTs = frameTimestampsRef.current;
+        while (frameTs.length > 0 && nowMs - frameTs[0] > 1000) {
+          frameTs.shift();
+        }
+        frameTs.push(nowMs);
+        const currentVideoFps = frameTs.length;
+
+        const curSettings = settingsRef.current;
+        const detector = detectorRef.current;
+
+        if (curSettings.audioEnabled && analyserRef.current && audioSamplesRef.current) {
+          analyserRef.current.getByteTimeDomainData(audioSamplesRef.current);
+          latestSoundRef.current = computeAudioLevelPercent(audioSamplesRef.current);
+        } else {
+          latestSoundRef.current = 0;
+        }
+
+        if (curSettings.motionHeatmapEnabled) {
+          const motionRes = motionSamplerRef.current.sample(
+            source,
+            curSettings.motionSensitivity,
+          );
+          latestMotionRef.current = {
+            level: motionRes.motionLevel,
+            heatmap: motionRes.heatmap,
+          };
+        } else if (latestMotionRef.current.heatmap !== null) {
+          motionSamplerRef.current.reset();
+          latestMotionRef.current = { level: 0, heatmap: null };
+        }
+
+        if (!curSettings.detectionEnabled) {
+          liveOverlayRef.current = {
+            detections: [],
+            motionHeatmap: curSettings.motionHeatmapEnabled ? latestMotionRef.current.heatmap : null,
+            width,
+            height,
+          };
+          syncHudIfDue(nowMs, width, height, currentVideoFps, 0, null, []);
+          broadcastFrame(
+            source,
+            width,
+            height,
+            [],
+            null,
+            null,
+            currentVideoFps,
+            0,
+            latestMotionRef.current.level,
+            latestMotionRef.current.heatmap,
+          );
+        } else if (curSettings.overlayMode === 'exact') {
+          if (detector?.isReady && !exactInferenceBusy && !detector.isBusy) {
+            exactInferenceBusy = true;
+            lastInferenceStartRef.current = nowMs;
+            try {
+              const res = await detector.detect(source, width, height);
+              if (!runningRef.current || generationRef.current !== myGen) return;
+              const dNow = performance.now();
+              const dFps = recordDetectionTimestamp(dNow);
+              latestRawRef.current = {
+                boxes: res.boxes,
+                timestamp: Date.now(),
+                generation: myGen,
+                inferenceMs: res.inferenceMs,
+              };
+              const filtered = filterDetections(res.boxes, settingsRef.current);
+              liveOverlayRef.current = {
+                detections: filtered,
+                motionHeatmap: settingsRef.current.motionHeatmapEnabled
+                  ? latestMotionRef.current.heatmap
+                  : null,
+                width,
+                height,
+              };
+              setAccelerator(res.accelerator);
+              syncHudIfDue(
+                dNow,
+                width,
+                height,
+                currentVideoFps,
+                dFps,
+                res.inferenceMs,
+                res.boxes,
+              );
+              broadcastFrame(
+                source,
+                width,
+                height,
+                filtered,
+                latestRawRef.current.timestamp,
+                res.inferenceMs,
+                currentVideoFps,
+                dFps,
+                latestMotionRef.current.level,
+                latestMotionRef.current.heatmap,
+              );
+            } catch (err) {
+              setModelState('error');
+              setModelError(err instanceof Error ? err.message : 'Inference error');
+            } finally {
+              exactInferenceBusy = false;
+            }
+          } else if (!detector?.isReady) {
+            liveOverlayRef.current = {
+              detections: [],
+              motionHeatmap: curSettings.motionHeatmapEnabled
+                ? latestMotionRef.current.heatmap
+                : null,
+              width,
+              height,
+            };
+            syncHudIfDue(nowMs, width, height, currentVideoFps, 0, null, []);
+            broadcastFrame(
+              source,
+              width,
+              height,
+              [],
+              null,
+              null,
+              currentVideoFps,
+              0,
+              latestMotionRef.current.level,
+              latestMotionRef.current.heatmap,
+            );
+          }
+        } else {
+          // Smooth mode: motion-gated adaptive YOLO scheduling (reduces thermal load when baby is still)
+          const isCalm = curSettings.motionHeatmapEnabled && latestMotionRef.current.level < 3;
+          const hasInitialDet =
+            latestRawRef.current.generation === myGen && latestRawRef.current.timestamp > 0;
+          const minIntervalMs = isCalm && hasInitialDet ? CALM_INFERENCE_INTERVAL_MS : 0;
+
+          if (
+            detector?.isReady &&
+            !detector.isBusy &&
+            nowMs - lastInferenceStartRef.current >= minIntervalMs
+          ) {
+            lastInferenceStartRef.current = nowMs;
+            detector
+              .detect(source, width, height)
+              .then((res) => {
+                if (!runningRef.current || generationRef.current !== myGen) return;
+                const dNow = performance.now();
+                const dFps = recordDetectionTimestamp(dNow);
+                latestRawRef.current = {
+                  boxes: res.boxes,
+                  timestamp: Date.now(),
+                  generation: myGen,
+                  inferenceMs: res.inferenceMs,
+                };
+                setAccelerator(res.accelerator);
+                const latestFiltered = filterDetections(res.boxes, settingsRef.current);
+                liveOverlayRef.current = {
+                  detections: latestFiltered,
+                  motionHeatmap: settingsRef.current.motionHeatmapEnabled
+                    ? latestMotionRef.current.heatmap
+                    : null,
+                  width,
+                  height,
+                };
+                syncHudIfDue(
+                  dNow,
+                  width,
+                  height,
+                  frameTimestampsRef.current.length,
+                  dFps,
+                  res.inferenceMs,
+                  res.boxes,
+                );
+              })
+              .catch((err) => {
+                if (!runningRef.current || generationRef.current !== myGen) return;
+                setModelState('error');
+                setModelError(err instanceof Error ? err.message : 'Inference error');
+              });
+          }
+
+          const latest = latestRawRef.current;
+          const isFresh =
+            latest.generation === myGen && Date.now() - latest.timestamp <= 2000;
+          const boxesForFrame = isFresh ? latest.boxes : [];
+          const filtered = filterDetections(boxesForFrame, curSettings);
+
+          liveOverlayRef.current = {
+            detections: filtered,
+            motionHeatmap: curSettings.motionHeatmapEnabled
+              ? latestMotionRef.current.heatmap
+              : null,
+            width,
+            height,
+          };
+
+          syncHudIfDue(
+            nowMs,
+            width,
+            height,
+            currentVideoFps,
+            detectionTimestampsRef.current.length,
+            isFresh ? latest.inferenceMs : null,
+            boxesForFrame,
+          );
+
+          broadcastFrame(
+            source,
+            width,
+            height,
+            filtered,
+            isFresh && latest.timestamp > 0 ? latest.timestamp : null,
+            isFresh ? latest.inferenceMs : null,
+            currentVideoFps,
+            detectionTimestampsRef.current.length,
+            latestMotionRef.current.level,
+            latestMotionRef.current.heatmap,
+          );
+        }
+      }
+
+      if (runningRef.current && generationRef.current === myGen) {
+        rafIdRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    rafIdRef.current = requestAnimationFrame(tick);
+  }, [broadcastFrame]);
+
+  const startMonitor = useCallback(async () => {
+    runningRef.current = false;
+    sourceKindRef.current = 'none';
+    generationRef.current += 1;
+    knownFrameDimsRef.current = { w: 0, h: 0 };
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) track.stop();
+      streamRef.current = null;
+    }
+    videoTrackRef.current = null;
+    audioTrackRef.current = null;
+    cleanupAudioAnalyser();
+
+    setCameraError(null);
+    setBackgroundNotice(null);
+
+    void ensureModelLoaded();
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError(
+        'Camera capture requires HTTPS or localhost in Safari. Open this URL over HTTPS on your iPhone.',
+      );
+      return;
+    }
+
+    const spec = RESOLUTION_PRESETS[settingsRef.current.resolution];
+    const baseVideoConstraints: MediaTrackConstraints = {
+      facingMode: { ideal: settingsRef.current.cameraFacing },
+      width: { ideal: spec.width },
+      height: { ideal: spec.height },
+    };
+    const audioConstraint: boolean | MediaTrackConstraints = settingsRef.current.audioEnabled
+      ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      : false;
+
+    let stream: MediaStream | null = null;
+    const openVideoStream = async (withAudio: boolean | MediaTrackConstraints) => {
+      if (settingsRef.current.frameRateMode === 'fixed30') {
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: { ...baseVideoConstraints, frameRate: { exact: 30, ideal: 30 } },
+            audio: withAudio,
+          });
+        } catch {
+          return await navigator.mediaDevices.getUserMedia({
+            video: baseVideoConstraints,
+            audio: withAudio,
+          });
+        }
+      }
+      return await navigator.mediaDevices.getUserMedia({
+        video: baseVideoConstraints,
+        audio: withAudio,
+      });
+    };
+
+    try {
+      try {
+        stream = await openVideoStream(audioConstraint);
+      } catch (audioErr) {
+        // Fall back to video-only if microphone access is unavailable or denied
+        if (audioConstraint) {
+          stream = await openVideoStream(false);
+        } else {
+          throw audioErr;
+        }
+      }
+    } catch (err) {
+      const message =
+        err instanceof DOMException && err.name === 'NotAllowedError'
+          ? 'Camera permission was denied. Allow camera access in Safari Settings and try again.'
+          : err instanceof DOMException && err.name === 'NotFoundError'
+            ? 'No camera found on this device.'
+            : err instanceof Error
+              ? `Unable to start camera: ${err.message}`
+              : 'Unable to start camera.';
+      setCameraError(message);
+      return;
+    }
+
+    const track = stream.getVideoTracks()[0];
+    if (!track) {
+      setCameraError('Camera stream opened without a video track.');
+      return;
+    }
+    const audioTrack = stream.getAudioTracks()[0] ?? null;
+
+    if (!videoElRef.current) {
+      const v = document.createElement('video');
+      v.playsInline = true;
+      v.muted = true;
+      v.autoplay = true;
+      videoElRef.current = v;
+    }
+    videoElRef.current.srcObject = stream;
+    try {
+      await videoElRef.current.play();
+    } catch {
+      // ignore iOS autoplay promise
+    }
+
+    streamRef.current = stream;
+    videoTrackRef.current = track;
+    audioTrackRef.current = audioTrack;
+    setAudioSupported(Boolean(audioTrack));
+    if (audioTrack) {
+      setupAudioAnalyser(audioTrack);
+    }
+    void syncRtcMediaTracks(track, audioTrack);
+    void acquireWakeLock();
+
+    const caps = (track.getCapabilities?.() ?? {}) as { torch?: boolean };
+    setTorchSupported(Boolean(caps.torch));
+    setTorchOn(false);
+
+    runningRef.current = true;
+    sourceKindRef.current = 'camera';
+    setCameraRunning(true);
+    setSourceKind('camera');
+    startPipelineLoop();
+  }, [
+    acquireWakeLock,
+    cleanupAudioAnalyser,
+    ensureModelLoaded,
+    setupAudioAnalyser,
+    startPipelineLoop,
+    syncRtcMediaTracks,
+  ]);
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === 'hidden' &&
+        runningRef.current &&
+        sourceKindRef.current === 'camera'
+      ) {
+        stopMonitor('Monitoring paused when moved to background. Tap Start monitor to resume.');
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [stopMonitor]);
+
+  useEffect(() => {
+    return () => {
+      stopMonitor(null);
+      void detectorRef.current?.dispose();
+    };
+  }, [stopMonitor]);
+
+  const toggleTorch = useCallback(async () => {
+    if (!runningRef.current || torchPending) return;
+    try {
+      await applyTorchHardware(!torchOn);
+    } catch (err) {
+      setCameraError(err instanceof Error ? err.message : 'Flashlight control failed');
+    }
+  }, [applyTorchHardware, torchOn, torchPending]);
+
+  const updateSettings = useCallback(
+    (updater: (prev: MonitorSettings) => MonitorSettings) => {
+      setSettings((prev) => {
+        const next = updater(prev);
+        const needsRestart =
+          runningRef.current &&
+          sourceKindRef.current === 'camera' &&
+          (next.resolution !== prev.resolution ||
+            next.frameRateMode !== prev.frameRateMode ||
+            next.cameraFacing !== prev.cameraFacing ||
+            next.audioEnabled !== prev.audioEnabled);
+        settingsRef.current = next;
+        if (needsRestart) {
+          window.setTimeout(() => {
+            void startMonitor();
+          }, 50);
+        }
+        return next;
+      });
+    },
+    [startMonitor],
+  );
+
+  const toggleGroup = useCallback(
+    (group: DetectionGroupId) => {
+      updateSettings((prev) => ({
+        ...prev,
+        groups: {
+          ...prev.groups,
+          [group]: !prev.groups[group],
+        },
+      }));
+    },
+    [updateSettings],
+  );
+
+  const clearMotionHeatmap = useCallback(() => {
+    motionSamplerRef.current.reset();
+    latestMotionRef.current = { level: 0, heatmap: null };
+    if (liveOverlayRef.current) {
+      liveOverlayRef.current = { ...liveOverlayRef.current, motionHeatmap: null };
+    }
+    setMotionLevel(0);
+    setMotionHeatmap(null);
+  }, []);
+
+  const companionUrl = useMemo(() => {
+    if (typeof window === 'undefined') return `/?view=companion&code=${pairingState.code}`;
+    return `${window.location.origin}/?view=companion&code=${pairingState.code}`;
+  }, [pairingState.code]);
+
+  const activeSourceElement = sourceKind === 'camera' ? videoElRef.current : null;
+
+  return {
+    settings,
+    cameraRunning,
+    sourceKind,
+    torchSupported,
+    torchOn,
+    torchPending,
+    audioSupported,
+    soundLevel,
+    wakeLockActive,
+    modelState,
+    modelError,
+    cameraError,
+    backgroundNotice,
+    accelerator,
+    videoFps,
+    detectionFps,
+    inferenceMs,
+    motionLevel,
+    motionHeatmap,
+    activeSourceElement,
+    liveOverlayRef,
+    frameWidth,
+    frameHeight,
+    renderRevision: 0,
+    filteredDetections,
+    pairingState,
+    pairingError,
+    signalConnected,
+    companionUrl,
+    startMonitor,
+    stopMonitor,
+    toggleTorch,
+    updateSettings,
+    toggleGroup,
+    clearMotionHeatmap,
+    regenerateCode,
+    revokeCompanion,
+    revokeAllCompanions,
+  };
+}

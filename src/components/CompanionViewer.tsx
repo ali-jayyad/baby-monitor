@@ -1,0 +1,1725 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import jsQR from 'jsqr';
+import {
+  Activity,
+  ArrowLeft,
+  Bell,
+  BellOff,
+  Camera,
+  Check,
+  Eye,
+  EyeOff,
+  Flashlight,
+  LogOut,
+  Maximize2,
+  Minimize2,
+  QrCode,
+  Scan,
+  ShieldCheck,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+  X,
+  Gauge,
+} from 'lucide-react';
+import {
+  decodeFrameEnvelope,
+  type FrameMetadata,
+  type MonitorStatusSnapshot,
+} from '../shared/coco';
+import {
+  evaluateNurseryAlert,
+  formatClockTime,
+  formatRelativeSeenTime,
+  summarizeNurseryActivity,
+  type NurseryEvent,
+} from '../shared/alerts';
+import { normalizePairingCode, parseQrCodePayload } from '../shared/signaling';
+import {
+  DataChannelFrameAssembler,
+  createPeerConnection,
+  waitForIceGathering,
+} from '../services/serverlessRtc';
+import {
+  createSignalId,
+  joinSignalRoomAsViewer,
+  parseIceCandidates,
+  subscribePeerDoc,
+  updatePeerStatus,
+  updateViewerIce,
+  writeViewerAnswer,
+} from '../services/firebaseSignaling';
+import { CanvasPreview } from './CanvasPreview';
+
+interface CompanionViewerProps {
+  onBackToMonitor: () => void;
+}
+
+export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonitor }) => {
+  // Memory-only session state (reloading requires re-pairing)
+  const [token, setToken] = useState<string | null>(null);
+  const [transportKind, setTransportKind] = useState<'webrtc' | 'relay' | 'disconnected'>(
+    'disconnected',
+  );
+
+  const initialUrlCodeRef = useRef<string>(
+    typeof window === 'undefined'
+      ? ''
+      : normalizePairingCode(new URLSearchParams(window.location.search).get('code') || ''),
+  );
+  const autoPairedRef = useRef(false);
+
+  const [codeInput, setCodeInput] = useState<string>(() => initialUrlCodeRef.current);
+  const [pairBusy, setPairBusy] = useState(false);
+  const [pairStatusNote, setPairStatusNote] = useState<string | null>(null);
+  const [pairError, setPairError] = useState<string | null>(null);
+
+  // QR Scanner modal state
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerError, setScannerError] = useState<string | null>(null);
+  const scanVideoRef = useRef<HTMLVideoElement | null>(null);
+  const scanCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [status, setStatus] = useState<MonitorStatusSnapshot | null>(null);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [showBoxes, setShowBoxes] = useState(true);
+  const [showLabels, setShowLabels] = useState(true);
+  const [showHeatmap, setShowHeatmap] = useState(true);
+  const [torchBusy, setTorchBusy] = useState(false);
+  const [audioMuted, setAudioMuted] = useState(true);
+  const [zoom, setZoom] = useState<number>(1);
+  const [alertsEnabled, setAlertsEnabled] = useState(false);
+  const [activeAlert, setActiveAlert] = useState<NurseryEvent | null>(null);
+  const [activityLog, setActivityLog] = useState<NurseryEvent[]>([]);
+  const [snapshotSaved, setSnapshotSaved] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
+  const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
+  const [showStreamStats, setShowStreamStats] = useState(false);
+  const [lastPersonSeenAt, setLastPersonSeenAt] = useState<number | null>(null);
+  const [relativeTick, setRelativeTick] = useState(() => Date.now());
+
+  const [currentBitmap, setCurrentBitmap] = useState<ImageBitmap | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [frameMeta, setFrameMeta] = useState<FrameMetadata | null>(null);
+  const [renderRevision, setRenderRevision] = useState(0);
+
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const viewerContainerRef = useRef<HTMLDivElement>(null);
+  const displayMenuRef = useRef<HTMLDivElement>(null);
+  const fsDisplayMenuRef = useRef<HTMLDivElement>(null);
+  const captureActionRef = useRef<(() => Promise<boolean>) | null>(null);
+  const lastEventLoggedAtRef = useRef(0);
+  const hudTimerRef = useRef<number | null>(null);
+  const decodingBusyRef = useRef(false);
+  const latestEnvelopeRef = useRef<Uint8Array | null>(null);
+  const currentBitmapRef = useRef<ImageBitmap | null>(null);
+
+  const signalUnsubRef = useRef<(() => void) | null>(null);
+  const activeSignalRef = useRef<{ code: string; peerId: string } | null>(null);
+  const rtcPcRef = useRef<RTCPeerConnection | null>(null);
+  const rtcDcRef = useRef<RTCDataChannel | null>(null);
+  const rtcMetaDcRef = useRef<RTCDataChannel | null>(null);
+  const pendingTorchResolvers = useRef<
+    Map<string, { resolve: (s: MonitorStatusSnapshot) => void; reject: (e: Error) => void }>
+  >(new Map());
+
+  const decodeLatestEnvelope = useCallback(async () => {
+    if (decodingBusyRef.current) return;
+    const envelope = latestEnvelopeRef.current;
+    if (!envelope) return;
+    latestEnvelopeRef.current = null;
+    decodingBusyRef.current = true;
+    try {
+      const { metadata, jpegBytes } = decodeFrameEnvelope(envelope);
+      const blob = new Blob([jpegBytes as unknown as BlobPart], { type: 'image/jpeg' });
+      const bitmap = await createImageBitmap(blob);
+      const prev = currentBitmapRef.current;
+      currentBitmapRef.current = bitmap;
+      setCurrentBitmap(bitmap);
+      setFrameMeta(metadata);
+      setRenderRevision((r) => r + 1);
+      prev?.close();
+    } catch {
+      // skip corrupt frame
+    } finally {
+      decodingBusyRef.current = false;
+      if (latestEnvelopeRef.current) {
+        void decodeLatestEnvelope();
+      }
+    }
+  }, []);
+
+  const enqueueEnvelope = useCallback(
+    (rawBytes: Uint8Array) => {
+      latestEnvelopeRef.current = rawBytes;
+      void decodeLatestEnvelope();
+    },
+    [decodeLatestEnvelope],
+  );
+
+  const cleanupConnections = useCallback(() => {
+    signalUnsubRef.current?.();
+    signalUnsubRef.current = null;
+    activeSignalRef.current = null;
+    rtcMetaDcRef.current?.close();
+    rtcDcRef.current?.close();
+    rtcPcRef.current?.close();
+    rtcMetaDcRef.current = null;
+    rtcDcRef.current = null;
+    rtcPcRef.current = null;
+    setRemoteStream(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+      currentBitmapRef.current?.close();
+      cleanupConnections();
+    };
+  }, [cleanupConnections]);
+
+  const bumpFullscreenHud = useCallback(() => {
+    setHudVisible(true);
+    if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = window.setTimeout(() => {
+      setHudVisible(false);
+    }, 3500);
+  }, []);
+
+  useEffect(() => {
+    if (!isFullscreen) {
+      if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+      setHudVisible(true);
+      return;
+    }
+    bumpFullscreenHud();
+  }, [isFullscreen, bumpFullscreenHud]);
+
+  useEffect(() => {
+    if (!displayMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      const inStandard = displayMenuRef.current?.contains(target);
+      const inFullscreen = fsDisplayMenuRef.current?.contains(target);
+      if (!inStandard && !inFullscreen) {
+        setDisplayMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDisplayMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [displayMenuOpen]);
+
+  useEffect(() => {
+    if (status?.cameraRunning && (frameMeta?.detections.length ?? 0) > 0) {
+      const now = Date.now();
+      setLastPersonSeenAt(now);
+      setRelativeTick(now);
+    }
+  }, [status?.cameraRunning, frameMeta?.detections.length]);
+
+  useEffect(() => {
+    if (!token || lastPersonSeenAt === null) return;
+    const id = window.setInterval(() => {
+      setRelativeTick(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [token, lastPersonSeenAt]);
+
+  // Evaluate nursery sound/motion/person alerts & build lightweight recent timeline
+  useEffect(() => {
+    if (!token || !status?.cameraRunning || !frameMeta) return;
+    const evt = evaluateNurseryAlert({
+      motionLevel: frameMeta.motionLevel ?? 0,
+      soundLevel: frameMeta.soundLevel ?? 0,
+      personCount: frameMeta.detections.length,
+      motionThreshold: 25,
+      soundThreshold: 35,
+      nowMs: Date.now(),
+      lastAlertMs: lastEventLoggedAtRef.current,
+      cooldownMs: 8000,
+    });
+    if (!evt) return;
+
+    lastEventLoggedAtRef.current = evt.timestamp;
+    setActivityLog((prev) => [evt, ...prev].slice(0, 5));
+
+    if (alertsEnabled) {
+      setActiveAlert(evt);
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const now = ctx.currentTime;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(660, now);
+          osc.frequency.setValueAtTime(880, now + 0.14);
+          gain.gain.setValueAtTime(0.06, now);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.36);
+          window.setTimeout(() => void ctx.close().catch(() => {}), 500);
+        }
+      } catch {
+        // ignore audio chime error
+      }
+    }
+  }, [token, status?.cameraRunning, frameMeta, alertsEnabled]);
+
+  const startPairingWithCode = useCallback(
+    async (rawCode: string) => {
+      const cleaned = normalizePairingCode(rawCode);
+      if (cleaned.length !== 6) {
+        setPairError('Enter the 6-digit pairing code shown on the camera phone.');
+        return;
+      }
+
+      cleanupConnections();
+      setPairBusy(true);
+      setPairError(null);
+      setPairStatusNote('Checking pairing code…');
+
+      const peerId = createSignalId('vw');
+      const uaLabel =
+        typeof navigator !== 'undefined' && /iPhone|iPad|Android/i.test(navigator.userAgent)
+          ? 'Mobile Viewer'
+          : 'Browser Viewer';
+
+      let joinResult: { ok: true } | { ok: false; error: string };
+      try {
+        joinResult = await joinSignalRoomAsViewer(cleaned, peerId, uaLabel);
+      } catch (err) {
+        setPairBusy(false);
+        setPairStatusNote(null);
+        setPairError(
+          err instanceof Error
+            ? 'Unable to reach Firebase signaling. Check your connection and try again.'
+            : 'Unable to reach Firebase signaling.',
+        );
+        return;
+      }
+
+      if (!joinResult.ok) {
+        setPairBusy(false);
+        setPairStatusNote(null);
+        setPairError(joinResult.error);
+        return;
+      }
+
+      activeSignalRef.current = { code: cleaned, peerId };
+      let handshakeStage = 'Waiting for camera monitor in Firebase…';
+      setPairStatusNote(handshakeStage);
+
+      const pc = createPeerConnection();
+      rtcPcRef.current = pc;
+      const assembler = new DataChannelFrameAssembler();
+      const localIce: RTCIceCandidateInit[] = [];
+      let sentIceCount = 0;
+      let latestMonitorIce: string[] = [];
+      let appliedMonitorIceCount = 0;
+      let settingRemoteOffer = false;
+      let remoteDescriptionSet = false;
+      let answerSent = false;
+      let connected = false;
+      let disposed = false;
+      let iceFlushTimer: number | null = null;
+
+      const flushLocalIce = () => {
+        if (!answerSent || disposed || localIce.length <= sentIceCount) return;
+        const capped = localIce.slice(0, 30);
+        sentIceCount = capped.length;
+        void updateViewerIce(cleaned, peerId, capped);
+      };
+
+      const applyPendingMonitorIce = () => {
+        if (!remoteDescriptionSet || latestMonitorIce.length <= appliedMonitorIceCount) return;
+        const newIce = parseIceCandidates(latestMonitorIce.slice(appliedMonitorIceCount));
+        appliedMonitorIceCount = latestMonitorIce.length;
+        for (const cand of newIce) {
+          void pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        }
+      };
+
+      const buildFailureDetail = (prefix: string) => {
+        if (!remoteDescriptionSet) {
+          return `${prefix}: Firebase room found, but monitor did not respond with an offer (stage: "${handshakeStage}"). Keep the monitor tab open and active on your camera device.`;
+        }
+        if (!answerSent) {
+          return `${prefix}: Received offer from Firebase, but failed to send answer (stage: "${handshakeStage}").`;
+        }
+        return `${prefix}: Firebase Offer & Answer exchanged, but direct WebRTC ICE timed out (ICE: ${pc.iceConnectionState}, connection: ${pc.connectionState}, local ICE: ${localIce.length}, remote ICE: ${latestMonitorIce.length}). Check that both devices are on the same Wi-Fi without VPN, iCloud Private Relay, or client isolation.`;
+      };
+
+      const failTimeout = window.setTimeout(() => {
+        if (!connected && !disposed) {
+          disposed = true;
+          if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+          void updatePeerStatus(cleaned, peerId, 'closed');
+          cleanupConnections();
+          setPairBusy(false);
+          setPairStatusNote(null);
+          setPairError(buildFailureDetail('Timed out establishing peer-to-peer link'));
+        }
+      }, 22_000);
+
+      pc.onicecandidate = (evt) => {
+        if (disposed) return;
+        if (!evt.candidate) {
+          flushLocalIce();
+          return;
+        }
+        if (localIce.length < 30) {
+          localIce.push(evt.candidate.toJSON());
+        }
+        if (answerSent && localIce.length > sentIceCount) {
+          if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+          iceFlushTimer = window.setTimeout(() => {
+            iceFlushTimer = null;
+            flushLocalIce();
+          }, 200);
+        }
+      };
+
+      const failIceConnection = () => {
+        if (disposed || connected) return;
+        disposed = true;
+        window.clearTimeout(failTimeout);
+        if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+        void updatePeerStatus(cleaned, peerId, 'closed');
+        cleanupConnections();
+        setPairBusy(false);
+        setPairStatusNote(null);
+        setPairError(buildFailureDetail('Direct WebRTC peer connection failed'));
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (disposed || connected) return;
+        if (pc.iceConnectionState === 'checking') {
+          handshakeStage = 'Firebase signaling complete · checking direct P2P path…';
+          setPairStatusNote(handshakeStage);
+        } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+          handshakeStage = 'P2P path found · opening media & control channel…';
+          setPairStatusNote(handshakeStage);
+        } else if (pc.iceConnectionState === 'failed') {
+          failIceConnection();
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (disposed || connected) return;
+        if (pc.connectionState === 'connecting') {
+          handshakeStage = 'Establishing direct WebRTC P2P link…';
+          setPairStatusNote(handshakeStage);
+        } else if (pc.connectionState === 'failed') {
+          failIceConnection();
+        }
+      };
+
+      const inboundStream = new MediaStream();
+      pc.ontrack = (event) => {
+        const incoming = event.streams[0];
+        if (incoming) {
+          for (const t of incoming.getTracks()) {
+            if (!inboundStream.getTracks().some((existing) => existing.id === t.id)) {
+              inboundStream.addTrack(t);
+            }
+          }
+        } else if (!inboundStream.getTracks().some((existing) => existing.id === event.track.id)) {
+          inboundStream.addTrack(event.track);
+        }
+        setRemoteStream(new MediaStream(inboundStream.getTracks()));
+      };
+
+      pc.ondatachannel = (event) => {
+        const dc = event.channel;
+
+        if (dc.label === 'local_nest_meta') {
+          rtcMetaDcRef.current = dc;
+          dc.onmessage = (msgEvt) => {
+            if (typeof msgEvt.data !== 'string') return;
+            try {
+              const parsed = JSON.parse(msgEvt.data) as {
+                type: string;
+                payload?: FrameMetadata;
+              };
+              if (parsed.type === 'meta' && parsed.payload) {
+                setFrameMeta(parsed.payload);
+              }
+            } catch {
+              // ignore malformed metadata packet
+            }
+          };
+          return;
+        }
+
+        dc.binaryType = 'arraybuffer';
+        rtcDcRef.current = dc;
+
+        const markChannelOpen = () => {
+          if (connected || disposed) return;
+          connected = true;
+          window.clearTimeout(failTimeout);
+          if (iceFlushTimer !== null) {
+            window.clearTimeout(iceFlushTimer);
+            iceFlushTimer = null;
+          }
+          // Stop listening to Firestore signaling once WebRTC DataChannels are open
+          signalUnsubRef.current?.();
+          signalUnsubRef.current = null;
+          setPairBusy(false);
+          setPairStatusNote(null);
+          setTransportKind('webrtc');
+          setToken(`p2p-${cleaned}`);
+          setCodeInput('');
+          setStreamError(null);
+        };
+
+        dc.onopen = markChannelOpen;
+        if (dc.readyState === 'open') {
+          markChannelOpen();
+        }
+
+        dc.onmessage = (msgEvt) => {
+          if (msgEvt.data instanceof ArrayBuffer) {
+            const assembled = assembler.push(new Uint8Array(msgEvt.data));
+            if (assembled) enqueueEnvelope(assembled);
+          } else if (typeof msgEvt.data === 'string') {
+            try {
+              const parsed = JSON.parse(msgEvt.data) as {
+                type: string;
+                payload?: MonitorStatusSnapshot;
+                requestId?: string;
+                status?: MonitorStatusSnapshot;
+                error?: string;
+              };
+              if (parsed.type === 'status' && parsed.payload) {
+                setStatus(parsed.payload);
+              } else if (parsed.type === 'torch:result' && parsed.requestId) {
+                const pending = pendingTorchResolvers.current.get(parsed.requestId);
+                if (pending) {
+                  pendingTorchResolvers.current.delete(parsed.requestId);
+                  if (parsed.error) pending.reject(new Error(parsed.error));
+                  else if (parsed.status) pending.resolve(parsed.status);
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+        };
+
+        dc.onclose = () => {
+          setRemoteStream(null);
+          setToken(null);
+          setTransportKind('disconnected');
+          setPairError('Monitor disconnected or stopped.');
+        };
+      };
+
+      signalUnsubRef.current = subscribePeerDoc(
+        cleaned,
+        peerId,
+        async (peerDoc) => {
+          if (disposed || !peerDoc) return;
+
+          if (peerDoc.status === 'rejected') {
+            disposed = true;
+            window.clearTimeout(failTimeout);
+            if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+            cleanupConnections();
+            setPairBusy(false);
+            setPairStatusNote(null);
+            setPairError(peerDoc.error || 'Pairing rejected by monitor.');
+            return;
+          }
+
+          if (peerDoc.status === 'closed' && !connected) {
+            disposed = true;
+            window.clearTimeout(failTimeout);
+            if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+            cleanupConnections();
+            setPairBusy(false);
+            setPairStatusNote(null);
+            setPairError('Monitor closed the pairing session.');
+            return;
+          }
+
+          if (Array.isArray(peerDoc.monitorIce)) {
+            latestMonitorIce = peerDoc.monitorIce;
+          }
+
+          if (
+            (peerDoc.status === 'offered' || peerDoc.status === 'answered') &&
+            peerDoc.offerSdp &&
+            !remoteDescriptionSet &&
+            !settingRemoteOffer
+          ) {
+            settingRemoteOffer = true;
+            try {
+              handshakeStage = 'Offer received from Firebase · creating answer…';
+              setPairStatusNote(handshakeStage);
+              await pc.setRemoteDescription(
+                new RTCSessionDescription({ type: 'offer', sdp: peerDoc.offerSdp }),
+              );
+              remoteDescriptionSet = true;
+              applyPendingMonitorIce();
+
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+              await waitForIceGathering(pc, 1800);
+              if (disposed) return;
+
+              const answerSdp = pc.localDescription?.sdp || answer.sdp || '';
+              const initialIce = localIce.slice(0, 30);
+              sentIceCount = initialIce.length;
+              await writeViewerAnswer(cleaned, peerId, answerSdp, initialIce);
+              answerSent = true;
+              flushLocalIce();
+              handshakeStage = 'Answer sent via Firebase · connecting peer-to-peer…';
+              setPairStatusNote(handshakeStage);
+            } catch (err) {
+              disposed = true;
+              window.clearTimeout(failTimeout);
+              if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+              cleanupConnections();
+              setPairBusy(false);
+              setPairStatusNote(null);
+              setPairError(err instanceof Error ? err.message : 'Failed to create P2P answer.');
+            }
+          } else if (remoteDescriptionSet) {
+            applyPendingMonitorIce();
+          }
+        },
+        (err) => {
+          if (disposed) return;
+          disposed = true;
+          window.clearTimeout(failTimeout);
+          if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+          cleanupConnections();
+          setPairBusy(false);
+          setPairStatusNote(null);
+          setPairError(err.message);
+        },
+      );
+    },
+    [cleanupConnections, enqueueEnvelope],
+  );
+
+  // Auto-pair if opened via QR code URL (?view=companion&code=XXXXXX)
+  useEffect(() => {
+    if (
+      initialUrlCodeRef.current.length === 6 &&
+      !autoPairedRef.current &&
+      !token
+    ) {
+      autoPairedRef.current = true;
+      void startPairingWithCode(initialUrlCodeRef.current);
+    }
+  }, [startPairingWithCode, token]);
+
+  // Camera QR scanner effect when modal is open
+  useEffect(() => {
+    if (!scannerOpen) return;
+    let cancelled = false;
+    let stream: MediaStream | null = null;
+    let rafId: number | null = null;
+
+    const startScanner = async () => {
+      setScannerError(null);
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setScannerError('Camera access requires HTTPS or localhost.');
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const video = scanVideoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        await video.play();
+
+        const scanTick = () => {
+          if (cancelled) return;
+          const v = scanVideoRef.current;
+          const c = scanCanvasRef.current;
+          if (v && c && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+            if (c.width !== v.videoWidth || c.height !== v.videoHeight) {
+              c.width = v.videoWidth;
+              c.height = v.videoHeight;
+            }
+            const ctx = c.getContext('2d', { willReadFrequently: true });
+            if (ctx) {
+              ctx.drawImage(v, 0, 0, c.width, c.height);
+              const imgData = ctx.getImageData(0, 0, c.width, c.height);
+              const qr = jsQR(imgData.data, imgData.width, imgData.height);
+              if (qr?.data) {
+                const extractedCode = parseQrCodePayload(qr.data);
+                if (extractedCode) {
+                  setScannerOpen(false);
+                  setCodeInput(extractedCode);
+                  void startPairingWithCode(extractedCode);
+                  return;
+                }
+              }
+            }
+          }
+          rafId = requestAnimationFrame(scanTick);
+        };
+        rafId = requestAnimationFrame(scanTick);
+      } catch (err) {
+        if (!cancelled) {
+          setScannerError(
+            err instanceof Error
+              ? `Camera unavailable (${err.message}). Enter the 6-digit code manually.`
+              : 'Camera unavailable. Enter the 6-digit code manually.',
+          );
+        }
+      }
+    };
+
+    void startScanner();
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+    };
+  }, [scannerOpen, startPairingWithCode]);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreen) {
+        if (document.fullscreenElement) void document.exitFullscreen();
+        else setIsFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isFullscreen]);
+
+  const toggleFullscreen = async () => {
+    const el = viewerContainerRef.current;
+    if (!isFullscreen) {
+      if (el?.requestFullscreen) {
+        try {
+          await el.requestFullscreen();
+          setIsFullscreen(true);
+          return;
+        } catch {
+          // fallback (iOS Safari non-video elements don't always allow requestFullscreen)
+        }
+      }
+      setIsFullscreen(true);
+    } else {
+      if (document.fullscreenElement) {
+        try {
+          await document.exitFullscreen();
+        } catch {
+          // ignore
+        }
+      }
+      setIsFullscreen(false);
+    }
+  };
+
+  const handlePairSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await startPairingWithCode(codeInput);
+  };
+
+  const handleTorchToggle = async () => {
+    if (!token || !status || torchBusy) return;
+    setTorchBusy(true);
+    const requestId = Math.random().toString(36).slice(2);
+    const desired = !status.torchOn;
+
+    try {
+      const confirmed = await new Promise<MonitorStatusSnapshot>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          pendingTorchResolvers.current.delete(requestId);
+          reject(new Error('Flashlight command timed out.'));
+        }, 3500);
+
+        pendingTorchResolvers.current.set(requestId, {
+          resolve: (s) => {
+            window.clearTimeout(timer);
+            resolve(s);
+          },
+          reject: (e) => {
+            window.clearTimeout(timer);
+            reject(e);
+          },
+        });
+
+        if (transportKind === 'webrtc' && rtcDcRef.current?.readyState === 'open') {
+          rtcDcRef.current.send(JSON.stringify({ type: 'torch:set', requestId, on: desired }));
+        } else {
+          window.clearTimeout(timer);
+          pendingTorchResolvers.current.delete(requestId);
+          reject(new Error('Companion link is disconnected.'));
+        }
+      });
+      setStatus(confirmed);
+      setStreamError(null);
+    } catch (err) {
+      setStreamError(err instanceof Error ? err.message : 'Flashlight toggle failed.');
+    } finally {
+      setTorchBusy(false);
+    }
+  };
+
+  const handleSnapshot = async () => {
+    if (!captureActionRef.current) return;
+    const ok = await captureActionRef.current();
+    if (ok) {
+      setSnapshotSaved(true);
+      window.setTimeout(() => setSnapshotSaved(false), 1800);
+    }
+  };
+
+  const handleDisconnect = () => {
+    if (transportKind === 'webrtc' && rtcDcRef.current?.readyState === 'open') {
+      rtcDcRef.current.send(JSON.stringify({ type: 'session:leave' }));
+    }
+    if (activeSignalRef.current) {
+      void updatePeerStatus(activeSignalRef.current.code, activeSignalRef.current.peerId, 'closed');
+    }
+    cleanupConnections();
+    setToken(null);
+    setTransportKind('disconnected');
+    setStatus(null);
+    setFrameMeta(null);
+    setActiveAlert(null);
+    setActivityLog([]);
+    setZoom(1);
+    setAudioMuted(true);
+    setDisplayMenuOpen(false);
+    setLastPersonSeenAt(null);
+    currentBitmapRef.current?.close();
+    currentBitmapRef.current = null;
+    setCurrentBitmap(null);
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+    }
+    setIsFullscreen(false);
+  };
+
+  if (!token) {
+    return (
+      <div className="max-w-md mx-auto py-6 space-y-5">
+        <button
+          type="button"
+          onClick={onBackToMonitor}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer min-h-[40px]"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          Back to Phone Monitor
+        </button>
+
+        <div className="rounded-2xl bg-white border border-slate-200 p-6 space-y-5">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900">Pair Companion Viewer</h1>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1">
+              Enter the 6-digit code shown on your camera phone, or scan its QR code.
+            </p>
+          </div>
+
+          <form onSubmit={(e) => void handlePairSubmit(e)} className="space-y-4">
+            <div>
+              <label
+                htmlFor="pair-code-input"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                6-digit pairing code
+              </label>
+              <input
+                id="pair-code-input"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={6}
+                autoComplete="one-time-code"
+                placeholder="000000"
+                value={codeInput}
+                onChange={(e) => setCodeInput(normalizePairingCode(e.target.value))}
+                className="w-full h-12 px-4 rounded-xl bg-slate-50 border border-slate-200 text-xl font-mono-tabular tracking-[0.28em] text-center text-slate-900 focus:outline-none focus:border-teal-600"
+              />
+            </div>
+
+            {pairStatusNote && (
+              <p role="status" className="text-xs text-teal-800 bg-teal-50 border border-teal-200 rounded-xl p-3">
+                {pairStatusNote}
+              </p>
+            )}
+
+            {pairError && (
+              <p
+                role="alert"
+                className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-xl p-3"
+              >
+                {pairError}
+              </p>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="submit"
+                disabled={pairBusy}
+                className="min-h-[48px] px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                {pairBusy ? 'Pairing…' : 'Pair device'}
+              </button>
+
+              <button
+                type="button"
+                disabled={pairBusy}
+                onClick={() => setScannerOpen(true)}
+                className="min-h-[48px] px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <QrCode className="w-4 h-4 text-teal-700" />
+                Scan QR code
+              </button>
+            </div>
+          </form>
+
+          <p className="text-[11px] text-slate-400 leading-relaxed pt-1">
+            Video streams directly over WebRTC P2P. Reloading requires pairing again.
+          </p>
+        </div>
+
+        {/* In-browser QR Scanner Modal */}
+        {scannerOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="qr-scanner-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          >
+            <div className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 p-5 space-y-4 shadow-xl">
+              <div className="flex items-center justify-between gap-2">
+                <h2 id="qr-scanner-title" className="text-base font-bold text-slate-900">
+                  Scan Monitor QR Code
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(false)}
+                  aria-label="Close QR scanner"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="relative w-full aspect-square rounded-xl overflow-hidden bg-slate-900 border border-slate-200">
+                <video
+                  ref={scanVideoRef}
+                  playsInline
+                  muted
+                  autoPlay
+                  className="w-full h-full object-cover"
+                />
+                <canvas ref={scanCanvasRef} className="hidden" />
+                <div className="pointer-events-none absolute inset-8 rounded-2xl border-2 border-teal-400/80" />
+              </div>
+
+              {scannerError ? (
+                <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5">
+                  {scannerError}
+                </p>
+              ) : (
+                <p className="text-xs text-slate-500 text-center">
+                  Point your camera at the QR code on the Companion tab of your monitor phone.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const displayedDetections = showBoxes ? (frameMeta?.detections ?? []) : [];
+  const torchDisabled = !status?.cameraRunning || !status?.torchSupported || torchBusy;
+
+  const activeWebRtcStream =
+    transportKind === 'webrtc' && status?.cameraRunning ? remoteStream : null;
+  const activeRelayBitmap = transportKind === 'relay' ? currentBitmap : null;
+  const hasStreamMedia = Boolean(
+    (activeWebRtcStream && (frameMeta?.width ?? 0) > 0) ||
+      (activeRelayBitmap && (frameMeta?.width ?? 0) > 0),
+  );
+  const canListenAudio =
+    transportKind === 'webrtc' &&
+    Boolean(status?.cameraRunning) &&
+    status?.settings.audioEnabled !== false &&
+    status?.audioSupported !== false;
+  const audioDisabledTitle =
+    transportKind === 'relay'
+      ? 'Live audio requires direct WebRTC P2P link'
+      : status?.settings.audioEnabled === false
+        ? 'Nursery audio turned off on camera phone'
+        : status?.audioSupported === false
+          ? 'Camera phone has no active microphone'
+          : 'Camera in standby';
+  const soundLevel = frameMeta?.soundLevel ?? status?.soundLevel ?? 0;
+  const motionLevel = frameMeta?.motionLevel ?? 0;
+  const nurseryAudioActive = status?.settings.audioEnabled !== false;
+  const nurseryActivity = summarizeNurseryActivity({
+    cameraRunning: Boolean(status?.cameraRunning),
+    motionLevel,
+    soundLevel,
+    soundEnabled: nurseryAudioActive,
+  });
+  const personSeenText = formatRelativeSeenTime(
+    lastPersonSeenAt,
+    relativeTick,
+    Boolean(status?.cameraRunning && (frameMeta?.detections.length ?? 0) > 0),
+  );
+  const linkLabel = transportKind === 'webrtc' ? 'Direct Wi-Fi' : 'Wi-Fi Relay';
+
+  const renderDisplayPopover = (darkSurface: boolean) => (
+    <div
+      role="dialog"
+      aria-label="Display and stream options"
+      className={
+        darkSurface
+          ? 'w-72 rounded-2xl bg-slate-950/95 backdrop-blur-md border border-white/15 p-3.5 shadow-2xl text-white space-y-3'
+          : 'w-72 sm:w-80 rounded-2xl bg-white border border-slate-200 p-4 shadow-xl text-slate-900 space-y-3.5'
+      }
+    >
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-xs">
+          <span className={darkSurface ? 'text-white/75 font-medium' : 'text-slate-600 font-medium'}>
+            Zoom
+          </span>
+          <span className={darkSurface ? 'text-white/50 font-mono-tabular' : 'text-slate-400 font-mono-tabular'}>
+            {zoom}x
+          </span>
+        </div>
+        <div
+          className={`grid grid-cols-3 gap-1 p-1 rounded-xl ${
+            darkSurface ? 'bg-white/10' : 'bg-slate-100'
+          }`}
+        >
+          {[1, 1.5, 2].map((preset) => {
+            const active = zoom === preset;
+            return (
+              <button
+                key={preset}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setZoom(preset)}
+                className={`min-h-[38px] rounded-lg text-xs font-mono-tabular font-semibold transition-colors cursor-pointer ${
+                  active
+                    ? darkSurface
+                      ? 'bg-teal-500 text-slate-950'
+                      : 'bg-white text-slate-900 shadow-xs'
+                    : darkSurface
+                      ? 'text-white/70 hover:text-white'
+                      : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                {preset}x
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className={`pt-2.5 border-t space-y-1 ${darkSurface ? 'border-white/10' : 'border-slate-100'}`}>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={showHeatmap}
+          onClick={() => setShowHeatmap((v) => !v)}
+          className={`w-full min-h-[44px] px-2.5 rounded-xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
+            darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-slate-50 text-slate-800'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <Activity className={`w-3.5 h-3.5 ${darkSurface ? 'text-sky-300' : 'text-sky-600'}`} />
+            <span>Motion heat map</span>
+          </span>
+          <span
+            className={`font-semibold ${
+              showHeatmap
+                ? darkSurface
+                  ? 'text-sky-300'
+                  : 'text-sky-700'
+                : darkSurface
+                  ? 'text-white/40'
+                  : 'text-slate-400'
+            }`}
+          >
+            {showHeatmap ? 'On' : 'Off'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={showBoxes}
+          onClick={() => setShowBoxes((v) => !v)}
+          className={`w-full min-h-[44px] px-2.5 rounded-xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
+            darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-slate-50 text-slate-800'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <Scan className={`w-3.5 h-3.5 ${darkSurface ? 'text-teal-300' : 'text-teal-600'}`} />
+            <span>Person boxes</span>
+          </span>
+          <span
+            className={`font-semibold ${
+              showBoxes
+                ? darkSurface
+                  ? 'text-teal-300'
+                  : 'text-teal-700'
+                : darkSurface
+                  ? 'text-white/40'
+                  : 'text-slate-400'
+            }`}
+          >
+            {showBoxes ? 'On' : 'Off'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={showLabels}
+          disabled={!showBoxes}
+          onClick={() => setShowLabels((v) => !v)}
+          className={`w-full min-h-[44px] px-2.5 rounded-xl flex items-center justify-between text-xs font-medium transition-colors ${
+            !showBoxes
+              ? darkSurface
+                ? 'text-white/30 cursor-not-allowed'
+                : 'text-slate-400 cursor-not-allowed'
+              : darkSurface
+                ? 'hover:bg-white/10 text-white cursor-pointer'
+                : 'hover:bg-slate-50 text-slate-800 cursor-pointer'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {showLabels ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            <span>Confidence labels</span>
+          </span>
+          <span className="font-semibold">{showLabels && showBoxes ? 'On' : 'Off'}</span>
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={showStreamStats}
+          onClick={() => setShowStreamStats((v) => !v)}
+          className={`w-full min-h-[44px] px-2.5 rounded-xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
+            darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-slate-50 text-slate-800'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <Gauge className="w-3.5 h-3.5 opacity-70" />
+            <span>Stream stats</span>
+          </span>
+          <span
+            className={`font-semibold ${
+              showStreamStats
+                ? darkSurface
+                  ? 'text-teal-300'
+                  : 'text-teal-700'
+                : darkSurface
+                  ? 'text-white/40'
+                  : 'text-slate-400'
+            }`}
+          >
+            {showStreamStats ? 'Shown' : 'Hidden'}
+          </span>
+        </button>
+      </div>
+
+      <div className={`pt-2 border-t ${darkSurface ? 'border-white/10' : 'border-slate-100'}`}>
+        <button
+          type="button"
+          onClick={() => void handleSnapshot()}
+          disabled={!hasStreamMedia}
+          className={`w-full min-h-[44px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+            !hasStreamMedia
+              ? darkSurface
+                ? 'bg-white/5 text-white/30 cursor-not-allowed'
+                : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+              : snapshotSaved
+                ? darkSurface
+                  ? 'bg-emerald-500/25 text-emerald-300 cursor-pointer'
+                  : 'bg-emerald-50 border border-emerald-200 text-emerald-800 cursor-pointer'
+                : darkSurface
+                  ? 'bg-white/10 hover:bg-white/15 text-white cursor-pointer'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800 cursor-pointer'
+          }`}
+        >
+          {snapshotSaved ? <Check className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
+          <span>{snapshotSaved ? 'Snapshot saved' : 'Save snapshot'}</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  if (isFullscreen) {
+    return (
+      <div
+        ref={viewerContainerRef}
+        data-testid="fullscreen-viewer"
+        onMouseMove={bumpFullscreenHud}
+        onTouchStart={bumpFullscreenHud}
+        onClick={bumpFullscreenHud}
+        className="fixed inset-0 z-50 bg-black flex items-center justify-center overflow-hidden select-none"
+      >
+        <CanvasPreview
+          videoStream={activeWebRtcStream}
+          sourceElement={activeRelayBitmap}
+          captureActionRef={captureActionRef}
+          sourceWidth={frameMeta?.width ?? 0}
+          sourceHeight={frameMeta?.height ?? 0}
+          detections={displayedDetections}
+          motionHeatmap={showHeatmap ? (frameMeta?.motionHeatmap ?? null) : null}
+          showLabels={showLabels}
+          zoom={zoom}
+          audioMuted={audioMuted || !canListenAudio}
+          renderRevision={renderRevision}
+          fullViewport
+          emptyTitle={status?.cameraRunning ? 'Waiting for first frame…' : 'Camera in standby'}
+          emptySubtitle={
+            status?.cameraRunning
+              ? 'Connected directly to monitor. Receiving stream.'
+              : 'Tap Start monitor on the camera phone to begin streaming.'
+          }
+          data-testid="companion-canvas"
+        />
+
+        {/* Subtle top-left parent-friendly live status badge */}
+        <div
+          className={`fixed top-4 left-4 z-50 flex items-center gap-2 rounded-xl bg-slate-950/75 backdrop-blur-md border border-white/15 px-3 py-1.5 text-xs text-white transition-opacity duration-200 ${
+            hudVisible || displayMenuOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <span
+            className={`w-2 h-2 rounded-full ${
+              nurseryActivity.tone === 'active'
+                ? 'bg-amber-400'
+                : status?.cameraRunning
+                  ? 'bg-emerald-400'
+                  : 'bg-slate-400'
+            }`}
+            aria-hidden="true"
+          />
+          <span className="font-semibold">{nurseryActivity.label}</span>
+          {personSeenText && (
+            <>
+              <span className="text-white/40" aria-hidden="true">·</span>
+              <span className="text-white/80">{personSeenText}</span>
+            </>
+          )}
+          {showStreamStats && (
+            <>
+              <span className="text-white/40" aria-hidden="true">·</span>
+              <span className="font-mono-tabular text-white/75">
+                {frameMeta?.videoFps ?? status?.videoFps ?? 0} fps
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* Streamlined floating bottom bedside controls + Display popover */}
+        <div
+          ref={fsDisplayMenuRef}
+          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2.5 transition-opacity duration-200 ${
+            hudVisible || displayMenuOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          {displayMenuOpen && renderDisplayPopover(true)}
+
+          <div
+            role="toolbar"
+            aria-label="Fullscreen viewer controls"
+            className="flex items-center gap-1 p-1.5 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-white/15 shadow-xl"
+          >
+            <button
+              type="button"
+              onClick={() => setAudioMuted((v) => !v)}
+              disabled={!canListenAudio}
+              aria-pressed={!audioMuted && canListenAudio}
+              aria-label={audioMuted ? 'Unmute nursery audio' : 'Mute nursery audio'}
+              title={!canListenAudio ? audioDisabledTitle : audioMuted ? 'Unmute audio' : 'Mute audio'}
+              className={`min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                !canListenAudio
+                  ? 'text-white/25 cursor-not-allowed'
+                  : !audioMuted
+                    ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40 cursor-pointer'
+                    : 'text-white/80 hover:text-white hover:bg-white/10 cursor-pointer'
+              }`}
+            >
+              {audioMuted || !canListenAudio ? (
+                <VolumeX className="w-4 h-4 shrink-0" />
+              ) : (
+                <Volume2 className="w-4 h-4 shrink-0" />
+              )}
+              <span className="hidden sm:inline">{audioMuted ? 'Listen' : 'Sound on'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAlertsEnabled((v) => !v)}
+              aria-pressed={alertsEnabled}
+              aria-label={alertsEnabled ? 'Turn alerts off' : 'Turn alerts on'}
+              title={alertsEnabled ? 'Alerts on' : 'Alerts off'}
+              className={`min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                alertsEnabled
+                  ? 'bg-amber-500/25 text-amber-300 border border-amber-400/40'
+                  : 'text-white/75 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              {alertsEnabled ? <Bell className="w-4 h-4 shrink-0" /> : <BellOff className="w-4 h-4 shrink-0" />}
+              <span className="hidden sm:inline">{alertsEnabled ? 'Alerts on' : 'Alerts'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleTorchToggle()}
+              disabled={torchDisabled}
+              aria-pressed={Boolean(status?.torchOn)}
+              aria-label={status?.torchOn ? 'Turn flashlight off' : 'Turn flashlight on'}
+              title={
+                !status?.cameraRunning
+                  ? 'Camera in standby'
+                  : !status?.torchSupported
+                    ? 'Flashlight unsupported'
+                    : status?.torchOn
+                      ? 'Flashlight on'
+                      : 'Flashlight off'
+              }
+              className={`min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                torchDisabled
+                  ? 'text-white/25 cursor-not-allowed'
+                  : status?.torchOn
+                    ? 'bg-amber-500/30 text-amber-300 border border-amber-400/50 cursor-pointer'
+                    : 'text-white/80 hover:text-white hover:bg-white/10 cursor-pointer'
+              }`}
+            >
+              <Flashlight className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">{status?.torchOn ? 'Light on' : 'Light'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDisplayMenuOpen((v) => !v)}
+              aria-expanded={displayMenuOpen}
+              aria-haspopup="dialog"
+              aria-label="Display and stream options"
+              className={`min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                displayMenuOpen || zoom > 1
+                  ? 'bg-teal-500/25 text-teal-300 border border-teal-400/40'
+                  : 'text-white/80 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">{zoom > 1 ? `Display · ${zoom}x` : 'Display'}</span>
+            </button>
+
+            <div className="w-px h-5 bg-white/15 mx-0.5" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() => {
+                setDisplayMenuOpen(false);
+                void toggleFullscreen();
+              }}
+              aria-label="Exit full screen"
+              title="Exit full screen"
+              className="min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center text-white/85 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
+            >
+              <Minimize2 className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const activityToneText =
+    nurseryActivity.tone === 'active'
+      ? 'text-amber-700'
+      : nurseryActivity.tone === 'stirring'
+        ? 'text-sky-700'
+        : nurseryActivity.tone === 'quiet'
+          ? 'text-emerald-700'
+          : 'text-slate-500';
+  const activityDotColor =
+    nurseryActivity.tone === 'active'
+      ? 'bg-amber-500'
+      : nurseryActivity.tone === 'stirring'
+        ? 'bg-sky-500'
+        : nurseryActivity.tone === 'quiet'
+          ? 'bg-emerald-500'
+          : 'bg-slate-400';
+
+  const soundFillRatio = status?.cameraRunning && nurseryAudioActive ? Math.min(1, Math.max(0, soundLevel / 100)) : 0;
+  const motionFillRatio = status?.cameraRunning ? Math.min(1, Math.max(0, motionLevel / 100)) : 0;
+
+  return (
+    <div ref={viewerContainerRef} className="max-w-4xl mx-auto space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900">Companion Live View</h1>
+          <p className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+            <span className={`font-semibold ${activityToneText}`}>{nurseryActivity.label}</span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span>{linkLabel}</span>
+            {personSeenText && (
+              <>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="text-slate-700 font-medium tabular-nums">{personSeenText}</span>
+              </>
+            )}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleDisconnect}
+          className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 text-xs font-medium text-slate-700 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          Disconnect
+        </button>
+      </div>
+
+      {activeAlert && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 text-xs text-amber-950"
+        >
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <Bell className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2.5 min-w-0">
+              <span className="font-semibold text-amber-950">{activeAlert.label}</span>
+              <span className="text-amber-700 font-mono-tabular whitespace-nowrap">
+                {activeAlert.valueText} · {formatClockTime(activeAlert.timestamp)}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveAlert(null)}
+            className="shrink-0 min-h-[38px] px-3 rounded-lg bg-white border border-amber-200 hover:bg-amber-100 text-amber-900 font-medium cursor-pointer whitespace-nowrap"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      <div className="w-full">
+        <CanvasPreview
+          videoStream={activeWebRtcStream}
+          sourceElement={activeRelayBitmap}
+          captureActionRef={captureActionRef}
+          sourceWidth={frameMeta?.width ?? 0}
+          sourceHeight={frameMeta?.height ?? 0}
+          detections={displayedDetections}
+          motionHeatmap={showHeatmap ? (frameMeta?.motionHeatmap ?? null) : null}
+          showLabels={showLabels}
+          zoom={zoom}
+          audioMuted={audioMuted || !canListenAudio}
+          renderRevision={renderRevision}
+          emptyTitle={status?.cameraRunning ? 'Waiting for first frame…' : 'Camera in standby'}
+          emptySubtitle={
+            status?.cameraRunning
+              ? 'Connected directly to monitor. Receiving stream.'
+              : 'Tap Start monitor on the camera phone to begin streaming.'
+          }
+          data-testid="companion-canvas"
+        />
+      </div>
+
+      {/* Slim Visual Sound & Motion Meter + Calm Activity Status */}
+      <div className="rounded-2xl bg-white border border-slate-200 px-4 py-3.5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs">
+            <span className={`w-2 h-2 rounded-full ${activityDotColor}`} aria-hidden="true" />
+            <span className={`font-semibold ${activityToneText}`}>{nurseryActivity.label}</span>
+            <span className="text-slate-400" aria-hidden="true">·</span>
+            <span className="text-slate-500">
+              {!status?.cameraRunning
+                ? 'Camera in standby'
+                : !nurseryAudioActive
+                  ? 'Room mic off'
+                  : audioMuted
+                    ? 'Viewer muted (visual meter active)'
+                    : 'Listening live'}
+            </span>
+          </div>
+          {personSeenText && (
+            <span className="text-xs font-medium text-slate-600 tabular-nums">{personSeenText}</span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-5">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-slate-600">Nursery sound</span>
+              <span className="font-mono-tabular text-slate-500">
+                {!status?.cameraRunning
+                  ? '—'
+                  : !nurseryAudioActive
+                    ? 'Off'
+                    : soundLevel >= 35
+                      ? `Loud · ${soundLevel}%`
+                      : soundLevel >= 14
+                        ? `Noticeable · ${soundLevel}%`
+                        : `Calm · ${soundLevel}%`}
+              </span>
+            </div>
+            <div
+              role="meter"
+              aria-label="Nursery sound level"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={status?.cameraRunning && nurseryAudioActive ? soundLevel : 0}
+              className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden"
+            >
+              <div
+                className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
+                  soundLevel >= 35
+                    ? 'bg-amber-500'
+                    : soundLevel >= 14
+                      ? 'bg-teal-500'
+                      : 'bg-emerald-500'
+                }`}
+                style={{ transform: `scaleX(${soundFillRatio})` }}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-slate-600">Crib motion</span>
+              <span className="font-mono-tabular text-slate-500">
+                {!status?.cameraRunning
+                  ? '—'
+                  : motionLevel >= 25
+                    ? `Active · ${motionLevel}%`
+                    : motionLevel >= 8
+                      ? `Stirring · ${motionLevel}%`
+                      : `Still · ${motionLevel}%`}
+              </span>
+            </div>
+            <div
+              role="meter"
+              aria-label="Nursery motion level"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={status?.cameraRunning ? motionLevel : 0}
+              className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden"
+            >
+              <div
+                className={`h-full w-full origin-left rounded-full transition-transform duration-150 ${
+                  motionLevel >= 25
+                    ? 'bg-amber-500'
+                    : motionLevel >= 8
+                      ? 'bg-sky-500'
+                      : 'bg-sky-400'
+                }`}
+                style={{ transform: `scaleX(${motionFillRatio})` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        {showStreamStats && (
+          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500 font-mono-tabular">
+            <span>
+              Video{' '}
+              <strong className="text-slate-900 font-semibold">
+                {frameMeta?.videoFps ?? status?.videoFps ?? 0}
+              </strong>{' '}
+              fps
+            </span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span>
+              Det{' '}
+              <strong className="text-slate-900 font-semibold">
+                {frameMeta?.detectionFps ?? status?.detectionFps ?? 0}
+              </strong>{' '}
+              /s
+            </span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span>
+              Inference{' '}
+              <strong className="text-slate-900 font-semibold">
+                {frameMeta?.inferenceMs !== null && frameMeta?.inferenceMs !== undefined
+                  ? `${frameMeta.inferenceMs} ms`
+                  : '—'}
+              </strong>
+            </span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span>{frameMeta?.accelerator ?? status?.accelerator ?? 'Off'}</span>
+          </div>
+        )}
+      </div>
+
+      {/* 4 Essential Bedside Controls + Display Popover */}
+      <div ref={displayMenuRef} className="relative">
+        {displayMenuOpen && (
+          <div className="mb-2.5 flex justify-end">
+            {renderDisplayPopover(false)}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAudioMuted((v) => !v)}
+            disabled={!canListenAudio}
+            aria-pressed={!audioMuted && canListenAudio}
+            title={!canListenAudio ? audioDisabledTitle : audioMuted ? 'Unmute nursery audio' : 'Mute nursery audio'}
+            className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
+              !canListenAudio
+                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                : !audioMuted
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800 cursor-pointer'
+                  : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 cursor-pointer'
+            }`}
+          >
+            {audioMuted || !canListenAudio ? (
+              <VolumeX className="w-4 h-4 shrink-0" />
+            ) : (
+              <Volume2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{!canListenAudio ? 'Audio off' : audioMuted ? 'Listen' : 'Sound on'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAlertsEnabled((v) => !v)}
+            aria-pressed={alertsEnabled}
+            className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+              alertsEnabled
+                ? 'bg-amber-50 border-amber-300 text-amber-800'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {alertsEnabled ? (
+              <Bell className="w-4 h-4 shrink-0" />
+            ) : (
+              <BellOff className="w-4 h-4 shrink-0" />
+            )}
+            <span>{alertsEnabled ? 'Alerts on' : 'Alerts off'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleTorchToggle()}
+            disabled={torchDisabled}
+            aria-pressed={Boolean(status?.torchOn)}
+            className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
+              !status?.cameraRunning || !status?.torchSupported
+                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                : status.torchOn
+                  ? 'bg-amber-50 border-amber-300 text-amber-800 cursor-pointer'
+                  : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 cursor-pointer'
+            }`}
+          >
+            <Flashlight className="w-4 h-4 shrink-0" />
+            <span>{torchBusy ? 'Updating…' : status?.torchOn ? 'Light on' : 'Flashlight'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setDisplayMenuOpen(false);
+              void toggleFullscreen();
+            }}
+            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-800 flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+          >
+            <Maximize2 className="w-4 h-4 shrink-0" />
+            <span>Full screen</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDisplayMenuOpen((v) => !v)}
+            aria-expanded={displayMenuOpen}
+            aria-haspopup="dialog"
+            className={`col-span-2 sm:col-span-1 sm:ml-auto min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+              displayMenuOpen || zoom > 1 || showStreamStats
+                ? 'bg-teal-50 border-teal-300 text-teal-800'
+                : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4 shrink-0" />
+            <span>{zoom > 1 ? `Display · ${zoom}x` : 'Display'}</span>
+          </button>
+        </div>
+      </div>
+
+      {activityLog.length > 0 && (
+        <section
+          aria-label="Recent nursery activity"
+          className="rounded-2xl bg-white border border-slate-200 px-5 py-4 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold text-slate-900">Recent nursery activity</h2>
+            <button
+              type="button"
+              onClick={() => setActivityLog([])}
+              className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {activityLog.map((item) => (
+              <div
+                key={item.id}
+                className="py-2 flex items-center justify-between gap-3 text-xs font-mono-tabular"
+              >
+                <span className="text-slate-700 font-sans font-medium">{item.label}</span>
+                <span className="text-slate-500 shrink-0">
+                  {item.valueText} · {formatClockTime(item.timestamp)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {streamError && (
+        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+          {streamError}
+        </div>
+      )}
+    </div>
+  );
+};

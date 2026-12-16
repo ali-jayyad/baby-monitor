@@ -1,0 +1,195 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[0-9]{6}$');
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidSignalRoom(data) {
+      return data.keys().hasAll(['code', 'monitorId', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'monitorId', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'])
+        && isValidCode(data.code)
+        && isValidId(data.monitorId)
+        && data.status is string
+        && data.status in ['active', 'closed']
+        && data.expiresAtMs is number
+        && data.expiresAtMs > 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIceList(list) {
+      return list is list
+        && list.size() <= 30
+        && (list.size() == 0 || (list[0] is string && list[0].size() <= 512));
+    }
+
+    function isValidSignalPeer(data) {
+      return data.keys().hasAll([
+          'peerId',
+          'code',
+          'peerLabel',
+          'status',
+          'offerType',
+          'offerSdp',
+          'answerType',
+          'answerSdp',
+          'monitorIce',
+          'viewerIce',
+          'error',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'peerId',
+          'code',
+          'peerLabel',
+          'status',
+          'offerType',
+          'offerSdp',
+          'answerType',
+          'answerSdp',
+          'monitorIce',
+          'viewerIce',
+          'error',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.peerId)
+        && isValidCode(data.code)
+        && data.peerLabel is string
+        && data.peerLabel.size() >= 1
+        && data.peerLabel.size() <= 80
+        && data.status is string
+        && data.status in ['joining', 'offered', 'answered', 'connected', 'rejected', 'closed']
+        && data.offerType is string
+        && data.offerType in ['', 'offer']
+        && data.offerSdp is string
+        && data.offerSdp.size() <= 32768
+        && data.answerType is string
+        && data.answerType in ['', 'answer']
+        && data.answerSdp is string
+        && data.answerSdp.size() <= 32768
+        && isValidIceList(data.monitorIce)
+        && isValidIceList(data.viewerIce)
+        && data.error is string
+        && data.error.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /signalRooms/{code} {
+      // Never allow listing rooms so active 6-digit codes cannot be enumerated
+      allow list: if false;
+      allow get: if isValidCode(code);
+
+      allow create: if isValidCode(code)
+        && isValidSignalRoom(incoming())
+        && incoming().code == code
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidCode(code)
+        && isValidSignalRoom(incoming())
+        && incoming().code == existing().code
+        && incoming().monitorId == existing().monitorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status != 'closed'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'expiresAtMs', 'updatedAt']);
+
+      allow delete: if isValidCode(code)
+        && (existing().status == 'closed' || existing().expiresAtMs < request.time.toMillis());
+
+      match /peers/{peerId} {
+        allow get: if isValidCode(code) && isValidId(peerId);
+        allow list: if isValidCode(code)
+          && request.query.limit != null
+          && request.query.limit <= 10
+          && exists(/databases/$(database)/documents/signalRooms/$(code));
+
+        allow create: if isValidCode(code)
+          && isValidId(peerId)
+          && isValidSignalPeer(incoming())
+          && incoming().peerId == peerId
+          && incoming().code == code
+          && incoming().status == 'joining'
+          && incoming().offerType == ''
+          && incoming().offerSdp == ''
+          && incoming().answerType == ''
+          && incoming().answerSdp == ''
+          && incoming().monitorIce.size() == 0
+          && incoming().viewerIce.size() == 0
+          && incoming().error == ''
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/signalRooms/$(code))
+          && get(/databases/$(database)/documents/signalRooms/$(code)).data.status == 'active';
+
+        allow update: if isValidCode(code)
+          && isValidId(peerId)
+          && isValidSignalPeer(incoming())
+          && incoming().peerId == existing().peerId
+          && incoming().code == existing().code
+          && incoming().peerLabel == existing().peerLabel
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && !(existing().status in ['rejected', 'closed'])
+          && (
+            (
+              existing().status == 'joining'
+              && incoming().status == 'offered'
+              && incoming().offerType == 'offer'
+              && incoming().offerSdp.size() > 0
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offerType', 'offerSdp', 'monitorIce', 'updatedAt'])
+            ) || (
+              existing().status == 'joining'
+              && incoming().status == 'rejected'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'error', 'updatedAt'])
+            ) || (
+              existing().status == 'offered'
+              && incoming().status == 'answered'
+              && incoming().answerType == 'answer'
+              && incoming().answerSdp.size() > 0
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answerType', 'answerSdp', 'viewerIce', 'updatedAt'])
+            ) || (
+              existing().status in ['offered', 'answered']
+              && incoming().status == existing().status
+              && incoming().diff(existing()).affectedKeys().hasOnly(['monitorIce', 'updatedAt'])
+            ) || (
+              existing().status in ['offered', 'answered']
+              && incoming().status == existing().status
+              && incoming().diff(existing()).affectedKeys().hasOnly(['viewerIce', 'updatedAt'])
+            ) || (
+              existing().status in ['offered', 'answered', 'connected']
+              && incoming().status == 'connected'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            ) || (
+              incoming().status == 'closed'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidCode(code) && isValidId(peerId);
+      }
+    }
+  }
+}

@@ -1,0 +1,143 @@
+{
+  "entities": {
+    "SignalRoom": {
+      "title": "SignalRoom",
+      "description": "Active monitor pairing room keyed by its 6-digit pairing code for cross-device WebRTC discovery.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "6-digit pairing code",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "monitorId": {
+          "type": "string",
+          "description": "Ephemeral identifier for the active camera monitor instance",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Room lifecycle state",
+          "enum": ["active", "closed"]
+        },
+        "expiresAtMs": {
+          "type": "number",
+          "description": "Epoch milliseconds when the 6-digit pairing code expires"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was registered"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was last updated"
+        }
+      },
+      "required": ["code", "monitorId", "status", "expiresAtMs", "createdAt", "updatedAt"]
+    },
+    "SignalPeer": {
+      "title": "SignalPeer",
+      "description": "Ephemeral WebRTC SDP offer/answer and ICE candidate exchange document for a pairing companion viewer.",
+      "type": "object",
+      "properties": {
+        "peerId": {
+          "type": "string",
+          "description": "Unique identifier for the joining viewer peer",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "code": {
+          "type": "string",
+          "description": "6-digit pairing code of the parent SignalRoom",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "peerLabel": {
+          "type": "string",
+          "description": "Human-readable viewer label",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "description": "Handshake state machine",
+          "enum": ["joining", "offered", "answered", "connected", "rejected", "closed"]
+        },
+        "offerType": {
+          "type": "string",
+          "enum": ["", "offer"],
+          "maxLength": 8
+        },
+        "offerSdp": {
+          "type": "string",
+          "description": "WebRTC SDP offer string",
+          "maxLength": 32768
+        },
+        "answerType": {
+          "type": "string",
+          "enum": ["", "answer"],
+          "maxLength": 8
+        },
+        "answerSdp": {
+          "type": "string",
+          "description": "WebRTC SDP answer string",
+          "maxLength": 32768
+        },
+        "monitorIce": {
+          "type": "array",
+          "description": "Serialized ICE candidates from the monitor"
+        },
+        "viewerIce": {
+          "type": "array",
+          "description": "Serialized ICE candidates from the viewer"
+        },
+        "error": {
+          "type": "string",
+          "description": "Rejection or handshake error message",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "peerId",
+        "code",
+        "peerLabel",
+        "status",
+        "offerType",
+        "offerSdp",
+        "answerType",
+        "answerSdp",
+        "monitorIce",
+        "viewerIce",
+        "error",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/signalRooms/{code}": {
+      "schema": { "$ref": "#/entities/SignalRoom" },
+      "description": "Active pairing rooms indexed by 6-digit code; list queries are disabled to prevent room enumeration."
+    },
+    "/signalRooms/{code}/peers/{peerId}": {
+      "schema": { "$ref": "#/entities/SignalPeer" },
+      "description": "Ephemeral WebRTC handshake documents under a 6-digit pairing room."
+    }
+  }
+}

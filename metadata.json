@@ -1,0 +1,10 @@
+{
+  "name": "Remix Remix Local Nest - v3",
+  "description": "On-device YOLO26n camera monitor for iPhone 12 Pro Safari with live paired browser companion.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
