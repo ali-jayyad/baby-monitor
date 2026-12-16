@@ -35,7 +35,7 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
         <div className="max-w-6xl mx-auto h-full flex items-center justify-between gap-8">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
             <img
-              src={withAppBase('icon.svg')}
+              src={withAppBase('icon.svg?v=2')}
               alt=""
               width={28}
               height={28}
@@ -178,7 +178,7 @@ export default function App() {
           <div className="max-w-6xl mx-auto h-full flex items-center justify-between gap-8">
             <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
               <img
-                src={withAppBase('icon.svg')}
+                src={withAppBase('icon.svg?v=2')}
                 alt=""
                 width={28}
                 height={28}
