@@ -89,7 +89,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const [torchBusy, setTorchBusy] = useState(false);
   const [audioMuted, setAudioMuted] = useState(true);
   const [talking, setTalking] = useState(false);
+  const [talkStage, setTalkStage] = useState<'idle' | 'connecting' | 'speaking'>('idle');
   const [talkError, setTalkError] = useState<string | null>(null);
+  const [talkNotice, setTalkNotice] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number>(1);
   const [alertsEnabled, setAlertsEnabled] = useState(false);
   const [activeAlert, setActiveAlert] = useState<NurseryEvent | null>(null);
@@ -124,11 +126,16 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const rtcDcRef = useRef<RTCDataChannel | null>(null);
   const rtcMetaDcRef = useRef<RTCDataChannel | null>(null);
   const rtcTalkSenderRef = useRef<RTCRtpSender | null>(null);
+  const rtcAudioTransceiverRef = useRef<RTCRtpTransceiver | null>(null);
+  const talkRenegotiatedRef = useRef(false);
   const talkStreamRef = useRef<MediaStream | null>(null);
   const talkWantedRef = useRef(false);
   const talkStartingRef = useRef(false);
   const pendingTorchResolvers = useRef<
     Map<string, { resolve: (s: MonitorStatusSnapshot) => void; reject: (e: Error) => void }>
+  >(new Map());
+  const pendingRtcAnswerResolvers = useRef<
+    Map<string, { resolve: (sdp: string) => void; reject: (e: Error) => void }>
   >(new Map());
 
   const decodeLatestEnvelope = useCallback(async () => {
@@ -168,6 +175,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const stopTalkHardware = useCallback(() => {
     talkWantedRef.current = false;
     setTalking(false);
+    setTalkStage('idle');
     if (rtcDcRef.current?.readyState === 'open') {
       try {
         rtcDcRef.current.send(JSON.stringify({ type: 'talk:state', active: false }));
@@ -183,11 +191,18 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         track.stop();
       }
       talkStreamRef.current = null;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('local-nest:resume-media'));
+      }
     }
   }, []);
 
   const cleanupConnections = useCallback(() => {
     stopTalkHardware();
+    for (const pending of pendingRtcAnswerResolvers.current.values()) {
+      pending.reject(new Error('Connection closed.'));
+    }
+    pendingRtcAnswerResolvers.current.clear();
     if (peerCleanupTimerRef.current !== null) {
       window.clearTimeout(peerCleanupTimerRef.current);
       peerCleanupTimerRef.current = null;
@@ -202,6 +217,8 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     rtcDcRef.current = null;
     rtcPcRef.current = null;
     rtcTalkSenderRef.current = null;
+    rtcAudioTransceiverRef.current = null;
+    talkRenegotiatedRef.current = false;
     setRemoteStream(null);
   }, [stopTalkHardware]);
 
@@ -550,6 +567,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 payload?: MonitorStatusSnapshot;
                 requestId?: string;
                 status?: MonitorStatusSnapshot;
+                sdp?: string;
                 error?: string;
               };
               if (parsed.type === 'status' && parsed.payload) {
@@ -560,6 +578,14 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                   pendingTorchResolvers.current.delete(parsed.requestId);
                   if (parsed.error) pending.reject(new Error(parsed.error));
                   else if (parsed.status) pending.resolve(parsed.status);
+                }
+              } else if (parsed.type === 'rtc:answer' && parsed.requestId) {
+                const pending = pendingRtcAnswerResolvers.current.get(parsed.requestId);
+                if (pending) {
+                  pendingRtcAnswerResolvers.current.delete(parsed.requestId);
+                  if (parsed.error) pending.reject(new Error(parsed.error));
+                  else if (parsed.sdp) pending.resolve(parsed.sdp);
+                  else pending.reject(new Error('Missing SDP answer from monitor.'));
                 }
               }
             } catch {
@@ -649,7 +675,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               } else {
                 audioTransceiver.direction = 'sendrecv';
               }
+              rtcAudioTransceiverRef.current = audioTransceiver;
               rtcTalkSenderRef.current = audioTransceiver.sender;
+              talkRenegotiatedRef.current = false;
 
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
@@ -837,7 +865,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         const timer = window.setTimeout(() => {
           pendingTorchResolvers.current.delete(requestId);
           reject(new Error('Flashlight command timed out.'));
-        }, 3500);
+        }, 6000);
 
         pendingTorchResolvers.current.set(requestId, {
           resolve: (s) => {
@@ -876,6 +904,40 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     }
   };
 
+  const renegotiateTalkTransceiver = useCallback(async () => {
+    const pc = rtcPcRef.current;
+    const dc = rtcDcRef.current;
+    const transceiver = rtcAudioTransceiverRef.current;
+    if (!pc || !dc || dc.readyState !== 'open' || !transceiver) return;
+
+    transceiver.direction = 'sendrecv';
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    const offerSdp = pc.localDescription?.sdp || offer.sdp || '';
+    if (!offerSdp) return;
+
+    const requestId = Math.random().toString(36).slice(2);
+    const answerSdp = await new Promise<string>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        pendingRtcAnswerResolvers.current.delete(requestId);
+        reject(new Error('Timed out activating talkback channel.'));
+      }, 4500);
+      pendingRtcAnswerResolvers.current.set(requestId, {
+        resolve: (sdp) => {
+          window.clearTimeout(timer);
+          resolve(sdp);
+        },
+        reject: (err) => {
+          window.clearTimeout(timer);
+          reject(err);
+        },
+      });
+      dc.send(JSON.stringify({ type: 'rtc:offer', requestId, sdp: offerSdp }));
+    });
+    await pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: answerSdp }));
+    talkRenegotiatedRef.current = true;
+  }, []);
+
   const startTalking = useCallback(async () => {
     if (talkWantedRef.current || talkStartingRef.current) return;
     if (transportKind !== 'webrtc' || !rtcTalkSenderRef.current || rtcDcRef.current?.readyState !== 'open') {
@@ -890,13 +952,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     talkWantedRef.current = true;
     talkStartingRef.current = true;
     setTalkError(null);
+    setTalkNotice(null);
     setTalking(true);
-    try {
-      rtcDcRef.current.send(JSON.stringify({ type: 'talk:state', active: true }));
-    } catch {
-      // ignore
-    }
+    setTalkStage('connecting');
 
+    const acquireStartedAt = Date.now();
     try {
       const micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -908,6 +968,12 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       });
       if (!talkWantedRef.current || !rtcTalkSenderRef.current) {
         for (const track of micStream.getTracks()) track.stop();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('local-nest:resume-media'));
+        }
+        if (Date.now() - acquireStartedAt > 450) {
+          setTalkNotice('Microphone ready — press and hold to talk.');
+        }
         return;
       }
       const micTrack = micStream.getAudioTracks()[0];
@@ -915,8 +981,32 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         for (const track of micStream.getTracks()) track.stop();
         throw new Error('No microphone track available.');
       }
+      micTrack.enabled = true;
       talkStreamRef.current = micStream;
-      await rtcTalkSenderRef.current.replaceTrack(micTrack);
+
+      const sender = rtcTalkSenderRef.current as RTCRtpSender & {
+        setStreams?: (...streams: MediaStream[]) => void;
+      };
+      sender.setStreams?.(micStream);
+      await sender.replaceTrack(micTrack);
+
+      const dir = rtcAudioTransceiverRef.current?.currentDirection;
+      if (!talkRenegotiatedRef.current || (dir !== 'sendrecv' && dir !== 'sendonly')) {
+        await renegotiateTalkTransceiver();
+      }
+      if (!talkWantedRef.current) {
+        stopTalkHardware();
+        return;
+      }
+      try {
+        rtcDcRef.current?.send(JSON.stringify({ type: 'talk:state', active: true }));
+      } catch {
+        // ignore
+      }
+      setTalkStage('speaking');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('local-nest:resume-media'));
+      }
     } catch (err) {
       stopTalkHardware();
       const msg =
@@ -929,7 +1019,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     } finally {
       talkStartingRef.current = false;
     }
-  }, [stopTalkHardware, transportKind]);
+  }, [renegotiateTalkTransceiver, stopTalkHardware, transportKind]);
 
   const stopTalking = useCallback(() => {
     stopTalkHardware();
@@ -973,6 +1063,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     setZoom(1);
     setAudioMuted(true);
     setTalkError(null);
+    setTalkNotice(null);
     setDisplayMenuOpen(false);
     setLastPersonSeenAt(null);
     currentBitmapRef.current?.close();
@@ -1494,7 +1585,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               }`}
             >
               <Mic className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">{talking ? 'Speaking…' : 'Hold to talk'}</span>
+              <span className="hidden sm:inline">
+                {talkStage === 'connecting' ? 'Starting…' : talking ? 'Speaking…' : 'Hold to talk'}
+              </span>
             </button>
 
             <button
@@ -1678,15 +1771,17 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             <span className={`font-semibold ${activityToneText}`}>{nurseryActivity.label}</span>
             <span className="text-slate-400" aria-hidden="true">·</span>
             <span className="text-slate-500">
-              {talking
-                ? 'Speaking to nursery'
-                : !status?.cameraRunning
-                  ? 'Camera in standby'
-                  : !nurseryAudioActive
-                    ? 'Room mic off'
-                    : audioMuted
-                      ? 'Viewer muted (visual meter active)'
-                      : 'Listening live'}
+              {talkStage === 'connecting'
+                ? 'Connecting microphone…'
+                : talking
+                  ? 'Speaking to nursery'
+                  : !status?.cameraRunning
+                    ? 'Camera in standby'
+                    : !nurseryAudioActive
+                      ? 'Room mic off'
+                      : audioMuted
+                        ? 'Viewer muted (visual meter active)'
+                        : 'Listening live'}
             </span>
           </div>
           {personSeenText && (
@@ -1878,7 +1973,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             }`}
           >
             <Mic className="w-4 h-4 shrink-0" />
-            <span>{talking ? 'Speaking…' : 'Hold to talk'}</span>
+            <span>
+              {talkStage === 'connecting' ? 'Starting…' : talking ? 'Speaking…' : 'Hold to talk'}
+            </span>
           </button>
 
           <button
@@ -1979,6 +2076,12 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       {(streamError || talkError) && (
         <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
           {talkError || streamError}
+        </div>
+      )}
+
+      {!talkError && !streamError && talkNotice && (
+        <div role="status" className="rounded-xl border border-teal-200 bg-teal-50 p-3 text-xs text-teal-900">
+          {talkNotice}
         </div>
       )}
     </div>

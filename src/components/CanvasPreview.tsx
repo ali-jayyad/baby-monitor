@@ -320,14 +320,30 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = ({
       }
     };
 
+    const resumeIfPaused = () => {
+      if (video.paused && videoStream.active) {
+        void video.play().catch(() => {
+          // ignore autoplay restriction when still muted/unactivated
+        });
+      }
+    };
+
+    const handlePause = () => {
+      window.setTimeout(resumeIfPaused, 60);
+    };
+
     updateDims();
     video.addEventListener('loadedmetadata', updateDims);
     video.addEventListener('resize', updateDims);
     video.addEventListener('playing', updateDims);
+    video.addEventListener('pause', handlePause);
+    window.addEventListener('local-nest:resume-media', resumeIfPaused);
     return () => {
       video.removeEventListener('loadedmetadata', updateDims);
       video.removeEventListener('resize', updateDims);
       video.removeEventListener('playing', updateDims);
+      video.removeEventListener('pause', handlePause);
+      window.removeEventListener('local-nest:resume-media', resumeIfPaused);
     };
   }, [videoStream]);
 
@@ -515,10 +531,13 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = ({
   }, [captureActionRef, videoStream, sourceElement, sourceWidth, sourceHeight]);
 
   useEffect(() => {
-    if (videoRef.current) {
-      videoRef.current.muted = audioMuted;
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = audioMuted;
+    if (!audioMuted && videoStream) {
+      void video.play().catch(() => {});
     }
-  }, [audioMuted]);
+  }, [audioMuted, videoStream]);
 
   const effectiveVideoW = videoDims.w || sourceWidth;
   const effectiveVideoH = videoDims.h || sourceHeight;

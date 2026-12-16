@@ -36,12 +36,49 @@ import {
   type SignalPeerDoc,
 } from '../services/firebaseSignaling';
 import { computeAudioLevelPercent } from '../shared/alerts';
+import { withAppBase } from '../shared/basePath';
 import type { LiveOverlayState } from '../components/CanvasPreview';
 
 const SETTINGS_STORAGE_KEY = 'local_nest_settings_v1';
 const UI_TELEMETRY_INTERVAL_MS = 250; // 4 Hz React HUD updates
 const META_SEND_INTERVAL_MS = 66; // ~15 Hz metadata over unreliable DataChannel
 const CALM_INFERENCE_INTERVAL_MS = 900; // ~1 Hz YOLO heartbeat when scene motion < 3%
+// 1-sample silent PCM WAV to unlock HTMLAudioElement playback inside a user gesture on Android Chrome & iOS Safari
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+async function probeTorchSupport(track: MediaStreamTrack | null): Promise<boolean> {
+  if (!track || track.readyState !== 'live') return false;
+  try {
+    const caps = (track.getCapabilities?.() ?? {}) as { torch?: boolean };
+    if (caps.torch) return true;
+  } catch {
+    // ignore capability read error
+  }
+  try {
+    const ImgCapture = (
+      window as unknown as {
+        ImageCapture?: new (t: MediaStreamTrack) => {
+          getPhotoCapabilities?: () => Promise<{ fillLightMode?: string[]; torch?: boolean }>;
+        };
+      }
+    ).ImageCapture;
+    if (ImgCapture) {
+      const cap = await new ImgCapture(track).getPhotoCapabilities?.();
+      if (
+        cap &&
+        (cap.torch ||
+          cap.fillLightMode?.includes('torch') ||
+          cap.fillLightMode?.includes('flash'))
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    // ImageCapture not supported or unavailable on this lens
+  }
+  return false;
+}
 
 function loadSavedSettings(): MonitorSettings {
   try {
@@ -203,7 +240,9 @@ export function useMonitorController(): MonitorController {
 
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const talkAudioElRef = useRef<HTMLAudioElement | null>(null);
-  const talkStreamRef = useRef<MediaStream | null>(null);
+  const talkAudioUnlockedRef = useRef(false);
+  const talkUnDuckTimerRef = useRef<number | null>(null);
+  const torchProbeTimersRef = useRef<number[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const videoTrackRef = useRef<MediaStreamTrack | null>(null);
   const audioTrackRef = useRef<MediaStreamTrack | null>(null);
@@ -435,17 +474,32 @@ export function useMonitorController(): MonitorController {
     if (!track || !runningRef.current) {
       throw new Error('Camera monitor is not running.');
     }
-    const caps = (track.getCapabilities?.() ?? {}) as { torch?: boolean };
-    if (!caps.torch) {
-      setTorchSupported(false);
-      setTorchOn(false);
-      throw new Error('Flashlight is not supported by this browser or lens.');
+    const supported = await probeTorchSupport(track);
+    if (supported) {
+      setTorchSupported(true);
     }
     setTorchPending(true);
     try {
-      await track.applyConstraints({
-        advanced: [{ torch: desired } as MediaTrackConstraintSet],
-      });
+      try {
+        await track.applyConstraints({
+          advanced: [{ torch: desired } as MediaTrackConstraintSet],
+        });
+      } catch (firstErr) {
+        // Fallback for browsers/drivers expecting top-level torch constraint
+        try {
+          await track.applyConstraints({ torch: desired } as unknown as MediaTrackConstraints);
+        } catch {
+          if (!supported) {
+            setTorchSupported(false);
+            setTorchOn(false);
+            throw new Error(
+              'Flashlight is not supported by this browser or lens. Switch to the Rear camera if available.',
+            );
+          }
+          throw firstErr;
+        }
+      }
+      setTorchSupported(true);
       const applied = (track.getSettings?.() as { torch?: boolean } | undefined)?.torch;
       const confirmed = typeof applied === 'boolean' ? applied : desired;
       setTorchOn(confirmed);
@@ -502,6 +556,91 @@ export function useMonitorController(): MonitorController {
     [hasPendingHandshakeOnRoom],
   );
 
+  const ensureTalkAudioEl = useCallback((): HTMLAudioElement | null => {
+    if (typeof document === 'undefined') return null;
+    if (!talkAudioElRef.current) {
+      const a = document.createElement('audio');
+      a.autoplay = true;
+      a.muted = false;
+      a.volume = 1;
+      a.setAttribute('playsinline', '');
+      a.className = 'fixed -left-[9999px] w-px h-px opacity-0 pointer-events-none';
+      document.body.appendChild(a);
+      talkAudioElRef.current = a;
+    }
+    return talkAudioElRef.current;
+  }, []);
+
+  const syncTalkAudioOutput = useCallback(() => {
+    const el = ensureTalkAudioEl();
+    if (!el) return;
+    const activeTracks: MediaStreamTrack[] = [];
+    for (const peer of rtcPeersRef.current.values()) {
+      if (peer.talkTrack && peer.talkTrack.readyState === 'live') {
+        activeTracks.push(peer.talkTrack);
+      }
+    }
+    if (activeTracks.length > 0) {
+      if (el.hasAttribute('src')) {
+        el.removeAttribute('src');
+      }
+      // Always assign a fresh MediaStream so Chromium/Android & Safari rebind the audio sink
+      el.srcObject = new MediaStream(activeTracks);
+      el.muted = false;
+      el.volume = 1;
+      void el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
+  }, [ensureTalkAudioEl]);
+
+  const unlockTalkAudioElement = useCallback(() => {
+    const el = ensureTalkAudioEl();
+    if (!el || talkAudioUnlockedRef.current) return;
+    // Never interrupt an active remote WebRTC audio stream
+    for (const peer of rtcPeersRef.current.values()) {
+      if (peer.talkTrack && peer.talkTrack.readyState === 'live') {
+        void el.play().catch(() => {});
+        return;
+      }
+    }
+    el.src = SILENT_WAV_DATA_URI;
+    el.muted = false;
+    el.volume = 1;
+    void el
+      .play()
+      .then(() => {
+        talkAudioUnlockedRef.current = true;
+        window.setTimeout(() => {
+          if (el.getAttribute('src') === SILENT_WAV_DATA_URI) {
+            el.pause();
+            el.removeAttribute('src');
+            syncTalkAudioOutput();
+          }
+        }, 40);
+      })
+      .catch(() => {
+        el.removeAttribute('src');
+      });
+  }, [ensureTalkAudioEl, syncTalkAudioOutput]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleFirstGesture = () => {
+      unlockTalkAudioElement();
+      if (talkAudioUnlockedRef.current) {
+        window.removeEventListener('pointerdown', handleFirstGesture);
+        window.removeEventListener('keydown', handleFirstGesture);
+      }
+    };
+    window.addEventListener('pointerdown', handleFirstGesture, { passive: true });
+    window.addEventListener('keydown', handleFirstGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstGesture);
+      window.removeEventListener('keydown', handleFirstGesture);
+    };
+  }, [unlockTalkAudioElement]);
+
   const syncViewerTalkingState = useCallback(() => {
     let anyTalking = false;
     for (const peer of rtcPeersRef.current.values()) {
@@ -511,20 +650,27 @@ export function useMonitorController(): MonitorController {
       }
     }
     setViewerTalking(anyTalking);
+    if (talkUnDuckTimerRef.current !== null) {
+      window.clearTimeout(talkUnDuckTimerRef.current);
+      talkUnDuckTimerRef.current = null;
+    }
     if (audioTrackRef.current) {
-      // Temporarily duck nursery mic while parent speaks to avoid speaker echo loop
-      audioTrackRef.current.enabled = anyTalking ? false : settingsRef.current.audioEnabled;
+      if (anyTalking) {
+        // Immediately mute outbound nursery mic while parent speaks to avoid speaker echo loop
+        audioTrackRef.current.enabled = false;
+      } else {
+        // Brief tail delay lets Android/iOS speaker playout drain before re-enabling nursery mic
+        talkUnDuckTimerRef.current = window.setTimeout(() => {
+          talkUnDuckTimerRef.current = null;
+          if (audioTrackRef.current) {
+            audioTrackRef.current.enabled = settingsRef.current.audioEnabled;
+          }
+        }, 220);
+      }
     }
   }, []);
 
   const removePeerTalkTrack = useCallback((peer: RtcPeerEntry) => {
-    if (peer.talkTrack && talkStreamRef.current) {
-      try {
-        talkStreamRef.current.removeTrack(peer.talkTrack);
-      } catch {
-        // ignore
-      }
-    }
     peer.talkTrack = null;
     peer.talking = false;
   }, []);
@@ -549,8 +695,9 @@ export function useMonitorController(): MonitorController {
     }
     rtcPeersRef.current.clear();
     peerIdToSessionRef.current.clear();
+    syncTalkAudioOutput();
     syncViewerTalkingState();
-  }, [removePeerTalkTrack, syncViewerTalkingState]);
+  }, [removePeerTalkTrack, syncTalkAudioOutput, syncViewerTalkingState]);
 
   const revokeAllCompanions = useCallback(() => {
     const roomsToCheck = new Set<string>();
@@ -589,12 +736,19 @@ export function useMonitorController(): MonitorController {
           // ignore
         }
         rtcPeersRef.current.delete(sessionId);
+        syncTalkAudioOutput();
         syncViewerTalkingState();
         closeRoomIfRotatedAndIdle(rtc.roomCode);
       }
       syncPairingSnapshot();
     },
-    [closeRoomIfRotatedAndIdle, removePeerTalkTrack, syncPairingSnapshot, syncViewerTalkingState],
+    [
+      closeRoomIfRotatedAndIdle,
+      removePeerTalkTrack,
+      syncPairingSnapshot,
+      syncTalkAudioOutput,
+      syncViewerTalkingState,
+    ],
   );
 
   const regenerateCode = useCallback(() => {
@@ -686,31 +840,9 @@ export function useMonitorController(): MonitorController {
 
       pc.ontrack = (trackEvt) => {
         if (trackEvt.track.kind !== 'audio') return;
-        if (entry.talkTrack && entry.talkTrack.id !== trackEvt.track.id && talkStreamRef.current) {
-          try {
-            talkStreamRef.current.removeTrack(entry.talkTrack);
-          } catch {
-            // ignore
-          }
-        }
+        trackEvt.track.enabled = true;
         entry.talkTrack = trackEvt.track;
-        if (!talkStreamRef.current) {
-          talkStreamRef.current = new MediaStream();
-        }
-        if (!talkStreamRef.current.getTracks().some((t) => t.id === trackEvt.track.id)) {
-          talkStreamRef.current.addTrack(trackEvt.track);
-        }
-        if (!talkAudioElRef.current) {
-          const a = document.createElement('audio');
-          a.autoplay = true;
-          a.muted = false;
-          a.setAttribute('playsinline', '');
-          talkAudioElRef.current = a;
-        }
-        if (talkAudioElRef.current.srcObject !== talkStreamRef.current) {
-          talkAudioElRef.current.srcObject = talkStreamRef.current;
-        }
-        void talkAudioElRef.current.play().catch(() => {});
+        syncTalkAudioOutput();
       };
 
       pc.onicecandidate = (iceEvt) => {
@@ -764,6 +896,7 @@ export function useMonitorController(): MonitorController {
             requestId?: string;
             on?: boolean;
             active?: boolean;
+            sdp?: string;
           };
           if (payload.type === 'torch:set' && payload.requestId) {
             void handleIncomingTorchCommand(Boolean(payload.on), ({ status, error }) => {
@@ -781,9 +914,44 @@ export function useMonitorController(): MonitorController {
           } else if (payload.type === 'talk:state') {
             entry.talking = Boolean(payload.active);
             syncViewerTalkingState();
-            if (entry.talking && talkAudioElRef.current) {
-              void talkAudioElRef.current.play().catch(() => {});
+            if (entry.talking) {
+              syncTalkAudioOutput();
             }
+          } else if (payload.type === 'rtc:offer' && payload.sdp && payload.requestId) {
+            const reqId = payload.requestId;
+            void pc
+              .setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: payload.sdp }))
+              .then(async () => {
+                // Keep monitor outbound tracks attached and audio sendrecv after renegotiation
+                for (const t of pc.getTransceivers()) {
+                  if (t.sender === entry.audioSender) {
+                    t.direction = 'sendrecv';
+                  }
+                }
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                if (ctrlDc.readyState === 'open') {
+                  ctrlDc.send(
+                    JSON.stringify({
+                      type: 'rtc:answer',
+                      requestId: reqId,
+                      sdp: pc.localDescription?.sdp || answer.sdp || '',
+                    }),
+                  );
+                }
+                syncTalkAudioOutput();
+              })
+              .catch(() => {
+                if (ctrlDc.readyState === 'open') {
+                  ctrlDc.send(
+                    JSON.stringify({
+                      type: 'rtc:answer',
+                      requestId: reqId,
+                      error: 'Failed to renegotiate audio track on monitor.',
+                    }),
+                  );
+                }
+              });
           } else if (payload.type === 'session:leave') {
             revokeCompanion(sessionId);
           }
@@ -811,6 +979,7 @@ export function useMonitorController(): MonitorController {
           pairingManagerRef.current.revokeById(sessionId);
           rtcPeersRef.current.delete(sessionId);
           peerIdToSessionRef.current.delete(peerId);
+          syncTalkAudioOutput();
           syncViewerTalkingState();
           syncPairingSnapshot();
         }
@@ -893,6 +1062,7 @@ export function useMonitorController(): MonitorController {
       removePeerTalkTrack,
       revokeCompanion,
       syncPairingSnapshot,
+      syncTalkAudioOutput,
       syncViewerTalkingState,
     ],
   );
@@ -1022,6 +1192,10 @@ export function useMonitorController(): MonitorController {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
+      for (const tid of torchProbeTimersRef.current) {
+        window.clearTimeout(tid);
+      }
+      torchProbeTimersRef.current = [];
 
       void syncRtcMediaTracks(null, null);
       cleanupAudioAnalyser();
@@ -1470,27 +1644,14 @@ export function useMonitorController(): MonitorController {
     setCameraError(null);
     setBackgroundNotice(null);
 
-    // Prime talkback audio output element inside the Start Monitor user gesture for iOS Safari
-    if (typeof document !== 'undefined') {
-      if (!talkAudioElRef.current) {
-        const a = document.createElement('audio');
-        a.autoplay = true;
-        a.muted = false;
-        a.setAttribute('playsinline', '');
-        talkAudioElRef.current = a;
-      }
-      if (!talkStreamRef.current) {
-        talkStreamRef.current = new MediaStream();
-      }
-      talkAudioElRef.current.srcObject = talkStreamRef.current;
-      void talkAudioElRef.current.play().catch(() => {});
-    }
+    // Prime talkback audio output element inside the Start Monitor user gesture for Android Chrome & iOS Safari
+    unlockTalkAudioElement();
 
     void ensureModelLoaded();
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setCameraError(
-        'Camera capture requires HTTPS or localhost in Safari. Open this URL over HTTPS on your iPhone.',
+        'Camera capture requires HTTPS or localhost. Open this URL over HTTPS on your device.',
       );
       return;
     }
@@ -1540,7 +1701,7 @@ export function useMonitorController(): MonitorController {
     } catch (err) {
       const message =
         err instanceof DOMException && err.name === 'NotAllowedError'
-          ? 'Camera permission was denied. Allow camera access in Safari Settings and try again.'
+          ? 'Camera permission was denied. Allow camera access in your browser settings and try again.'
           : err instanceof DOMException && err.name === 'NotFoundError'
             ? 'No camera found on this device.'
             : err instanceof Error
@@ -1581,9 +1742,26 @@ export function useMonitorController(): MonitorController {
     void syncRtcMediaTracks(track, audioTrack);
     void acquireWakeLock();
 
-    const caps = (track.getCapabilities?.() ?? {}) as { torch?: boolean };
-    setTorchSupported(Boolean(caps.torch));
+    const myGen = generationRef.current;
+    const refreshTorchCapability = () => {
+      if (generationRef.current !== myGen || videoTrackRef.current !== track) return;
+      void probeTorchSupport(track).then((hasTorch) => {
+        if (generationRef.current !== myGen || videoTrackRef.current !== track) return;
+        setTorchSupported(hasTorch);
+      });
+    };
+    setTorchSupported(false);
     setTorchOn(false);
+    refreshTorchCapability();
+    // Android Camera2 populates torch capabilities asynchronously after frame flow begins
+    videoElRef.current.addEventListener('playing', refreshTorchCapability, { once: true });
+    for (const tid of torchProbeTimersRef.current) {
+      window.clearTimeout(tid);
+    }
+    torchProbeTimersRef.current = [
+      window.setTimeout(refreshTorchCapability, 350),
+      window.setTimeout(refreshTorchCapability, 1100),
+    ];
 
     runningRef.current = true;
     sourceKindRef.current = 'camera';
@@ -1597,6 +1775,7 @@ export function useMonitorController(): MonitorController {
     setupAudioAnalyser,
     startPipelineLoop,
     syncRtcMediaTracks,
+    unlockTalkAudioElement,
   ]);
 
   useEffect(() => {
@@ -1617,12 +1796,16 @@ export function useMonitorController(): MonitorController {
     return () => {
       stopMonitor(null);
       closeAllRtcPeers();
+      if (talkUnDuckTimerRef.current !== null) {
+        window.clearTimeout(talkUnDuckTimerRef.current);
+        talkUnDuckTimerRef.current = null;
+      }
       if (talkAudioElRef.current) {
         talkAudioElRef.current.pause();
         talkAudioElRef.current.srcObject = null;
+        talkAudioElRef.current.remove();
         talkAudioElRef.current = null;
       }
-      talkStreamRef.current = null;
       void detectorRef.current?.dispose();
     };
   }, [closeAllRtcPeers, stopMonitor]);
@@ -1683,8 +1866,9 @@ export function useMonitorController(): MonitorController {
   }, []);
 
   const companionUrl = useMemo(() => {
-    if (typeof window === 'undefined') return `/?view=companion&code=${pairingState.code}`;
-    return `${window.location.origin}/?view=companion&code=${pairingState.code}`;
+    const rel = withAppBase(`?view=companion&code=${pairingState.code}`);
+    if (typeof window === 'undefined') return rel;
+    return `${window.location.origin}${rel}`;
   }, [pairingState.code]);
 
   const activeSourceElement = sourceKind === 'camera' ? videoElRef.current : null;
