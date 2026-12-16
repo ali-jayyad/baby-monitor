@@ -8,9 +8,9 @@ Local Nest turns any spare phone, tablet, or laptop into a private nursery camer
 
 - **100% On-Device AI Detection:** Runs YOLO26n (`640×640`) locally in a Web Worker using WebGPU when available or SIMD multi-threaded WASM as fallback.
 - **Motion Heat Map & Nursery Status:** Highlights movement zones on the live feed and summarizes activity (*Quiet*, *Stirring*, *Active*) alongside live visual sound and motion meters.
-- **Bedside Viewer Controls:** Streamlined primary controls (*Listen*, *Alerts*, *Flashlight*, *Full screen*) with display toggles (*Zoom 1x/1.5x/2x*, *Heat map*, *Person boxes*, *Confidence labels*, *Stream stats*, and *Save snapshot*).
+- **Bedside Viewer Controls & Push-to-Talk:** Streamlined primary controls (*Listen*, *Hold to talk*, *Alerts*, *Flashlight*, *Full screen*) with display toggles (*Zoom 1x/1.5x/2x*, *Heat map*, *Person boxes*, *Confidence labels*, *Stream stats*, and *Save snapshot*).
 - **Offline & iPhone Safari Ready:** Downloads the app shell, YOLO26n model, and ONNX runtime (~25–39 MB depending on WASM/WebGPU) into browser storage so it boots and monitors even offline or from iOS Home Screen.
-- **Zero-Account Pairing:** Connect devices in seconds using a rotating 6-digit pairing code, QR scan, or copyable pairing link.
+- **Zero-Account Ephemeral Pairing:** Connect devices in seconds using a rotating 6-digit pairing code, QR scan, or copyable pairing link—temporary Firebase handshake records auto-delete once peer-to-peer streaming starts.
 
 ---
 
@@ -25,7 +25,7 @@ Local Nest turns any spare phone, tablet, or laptop into a private nursery camer
 ### 2. Connect From Your Phone (**Viewer** tab)
 1. Open the same app URL on your second phone or laptop.
 2. Switch to **Viewer** and either **Scan QR Code**, enter the **6-digit code**, or paste the pairing link.
-3. Once connected, tap **Listen** to unmute audio, toggle **Alerts** for bedside chime/notifications on sound or person detection, or tap **Flashlight** to remotely illuminate the room (on supported mobile cameras).
+3. Once connected, tap **Listen** to unmute nursery audio, press and hold **Hold to talk** to speak to the camera phone, toggle **Alerts** for bedside chime/notifications on sound or person detection, or tap **Flashlight** to remotely illuminate the room (on supported mobile cameras).
 
 > **Network tip:** Pairing works across devices on the same Wi-Fi and across different networks when NAT allows direct WebRTC P2P (via STUN). Strict corporate/carrier symmetric NATs or Wi-Fi AP client isolation may block direct P2P without a TURN relay.
 
@@ -40,8 +40,9 @@ Local Nest is designed so **your camera feed never touches a cloud server**:
 - **DTLS-SRTP WebRTC streams:** Video, audio, flashlight control commands, and telemetry travel peer-to-peer between your Monitor and Viewer browsers using mandatory WebRTC encryption (**DTLS** for data/keys and **SRTP** for media).
 - **No media on servers:** Snapshots are saved directly to your viewing device; no video frames, audio clips, or images are uploaded to Firebase or any backend.
 
-### 2. Minimal, Strictly Locked Signaling (`firestore.rules`)
+### 2. Ephemeral, Strictly Locked Signaling (`firestore.rules`)
 - When pairing over Firebase Firestore, **only** temporary WebRTC handshake metadata (SDP offer/answer and ICE network candidates) passes through `/signalRooms/{code}/peers/{peerId}`.
+- **Auto-deleted after P2P connects:** As soon as the direct WebRTC connection opens (or if pairing times out, fails, rotates, or disconnects), Local Nest automatically deletes the temporary peer and rotated room documents from Firestore so nothing stays stored unnecessarily.
 - **No room scanning (`allow list: if false`):** Clients cannot list or enumerate `/signalRooms`, so attackers cannot query for active 6-digit codes.
 - **Strict schema & state machine:** `firestore.rules` enforces exact field allowlists (`hasOnly`), bounded payload sizes (`<= 32 KB` SDP, `<= 30` ICE candidates, `<= 80` char device labels), server-verified timestamps (`request.time`), and a forward-only handshake state machine (`joining → offered → answered → connected`). Closed or rejected peer entries cannot be reopened or modified.
 

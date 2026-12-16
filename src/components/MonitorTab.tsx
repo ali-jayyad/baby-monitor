@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Flashlight,
+  Mic,
   Moon,
   Play,
   SlidersHorizontal,
@@ -37,6 +38,7 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
     torchPending,
     audioSupported,
     soundLevel,
+    viewerTalking,
     modelState,
     modelError,
     cameraError,
@@ -122,6 +124,12 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
                 </>
               )}
             </p>
+            {viewerTalking && (
+              <p className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-400">
+                <Mic className="w-3.5 h-3.5" />
+                <span>Viewer speaking</span>
+              </p>
+            )}
           </div>
 
           <button
@@ -145,12 +153,20 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
               On-device person detection &amp; motion heat map in Safari.
             </p>
           </div>
-          <div className="shrink-0 flex items-center gap-1.5 text-xs font-mono-tabular">
-            {cameraRunning && (
-              <span className="w-2 h-2 rounded-full bg-emerald-600" aria-hidden="true" />
+          <div className="shrink-0 flex items-center gap-3 text-xs font-mono-tabular">
+            {viewerTalking && (
+              <span className="inline-flex items-center gap-1.5 text-teal-700 font-sans font-semibold">
+                <Mic className="w-3.5 h-3.5" />
+                <span>Viewer speaking</span>
+              </span>
             )}
-            <span className={cameraRunning ? 'text-emerald-700 font-semibold' : 'text-slate-400'}>
-              {cameraRunning ? 'LIVE' : 'STANDBY'}
+            <span className="flex items-center gap-1.5">
+              {cameraRunning && (
+                <span className="w-2 h-2 rounded-full bg-emerald-600" aria-hidden="true" />
+              )}
+              <span className={cameraRunning ? 'text-emerald-700 font-semibold' : 'text-slate-400'}>
+                {cameraRunning ? 'LIVE' : 'STANDBY'}
+              </span>
             </span>
           </div>
         </div>

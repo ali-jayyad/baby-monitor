@@ -12,6 +12,7 @@ import {
   Flashlight,
   LogOut,
   Maximize2,
+  Mic,
   Minimize2,
   QrCode,
   Scan,
@@ -42,10 +43,10 @@ import {
 } from '../services/serverlessRtc';
 import {
   createSignalId,
+  deleteSignalPeerDoc,
   joinSignalRoomAsViewer,
   parseIceCandidates,
   subscribePeerDoc,
-  updatePeerStatus,
   updateViewerIce,
   writeViewerAnswer,
 } from '../services/firebaseSignaling';
@@ -87,6 +88,8 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [torchBusy, setTorchBusy] = useState(false);
   const [audioMuted, setAudioMuted] = useState(true);
+  const [talking, setTalking] = useState(false);
+  const [talkError, setTalkError] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number>(1);
   const [alertsEnabled, setAlertsEnabled] = useState(false);
   const [activeAlert, setActiveAlert] = useState<NurseryEvent | null>(null);
@@ -115,10 +118,15 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const currentBitmapRef = useRef<ImageBitmap | null>(null);
 
   const signalUnsubRef = useRef<(() => void) | null>(null);
+  const peerCleanupTimerRef = useRef<number | null>(null);
   const activeSignalRef = useRef<{ code: string; peerId: string } | null>(null);
   const rtcPcRef = useRef<RTCPeerConnection | null>(null);
   const rtcDcRef = useRef<RTCDataChannel | null>(null);
   const rtcMetaDcRef = useRef<RTCDataChannel | null>(null);
+  const rtcTalkSenderRef = useRef<RTCRtpSender | null>(null);
+  const talkStreamRef = useRef<MediaStream | null>(null);
+  const talkWantedRef = useRef(false);
+  const talkStartingRef = useRef(false);
   const pendingTorchResolvers = useRef<
     Map<string, { resolve: (s: MonitorStatusSnapshot) => void; reject: (e: Error) => void }>
   >(new Map());
@@ -157,7 +165,33 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     [decodeLatestEnvelope],
   );
 
+  const stopTalkHardware = useCallback(() => {
+    talkWantedRef.current = false;
+    setTalking(false);
+    if (rtcDcRef.current?.readyState === 'open') {
+      try {
+        rtcDcRef.current.send(JSON.stringify({ type: 'talk:state', active: false }));
+      } catch {
+        // ignore
+      }
+    }
+    if (rtcTalkSenderRef.current) {
+      void rtcTalkSenderRef.current.replaceTrack(null).catch(() => {});
+    }
+    if (talkStreamRef.current) {
+      for (const track of talkStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      talkStreamRef.current = null;
+    }
+  }, []);
+
   const cleanupConnections = useCallback(() => {
+    stopTalkHardware();
+    if (peerCleanupTimerRef.current !== null) {
+      window.clearTimeout(peerCleanupTimerRef.current);
+      peerCleanupTimerRef.current = null;
+    }
     signalUnsubRef.current?.();
     signalUnsubRef.current = null;
     activeSignalRef.current = null;
@@ -167,8 +201,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     rtcMetaDcRef.current = null;
     rtcDcRef.current = null;
     rtcPcRef.current = null;
+    rtcTalkSenderRef.current = null;
     setRemoteStream(null);
-  }, []);
+  }, [stopTalkHardware]);
 
   useEffect(() => {
     return () => {
@@ -337,6 +372,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       let answerSent = false;
       let connected = false;
       let disposed = false;
+      let sawPeerDoc = false;
       let iceFlushTimer: number | null = null;
 
       const flushLocalIce = () => {
@@ -369,7 +405,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         if (!connected && !disposed) {
           disposed = true;
           if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
-          void updatePeerStatus(cleaned, peerId, 'closed');
+          void deleteSignalPeerDoc(cleaned, peerId);
           cleanupConnections();
           setPairBusy(false);
           setPairStatusNote(null);
@@ -400,7 +436,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         disposed = true;
         window.clearTimeout(failTimeout);
         if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
-        void updatePeerStatus(cleaned, peerId, 'closed');
+        void deleteSignalPeerDoc(cleaned, peerId);
         cleanupConnections();
         setPairBusy(false);
         setPairStatusNote(null);
@@ -481,12 +517,21 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           // Stop listening to Firestore signaling once WebRTC DataChannels are open
           signalUnsubRef.current?.();
           signalUnsubRef.current = null;
+          // Auto-delete peer handshake doc once both sides are connected P2P
+          if (peerCleanupTimerRef.current !== null) {
+            window.clearTimeout(peerCleanupTimerRef.current);
+          }
+          peerCleanupTimerRef.current = window.setTimeout(() => {
+            peerCleanupTimerRef.current = null;
+            void deleteSignalPeerDoc(cleaned, peerId);
+          }, 2500);
           setPairBusy(false);
           setPairStatusNote(null);
           setTransportKind('webrtc');
           setToken(`p2p-${cleaned}`);
           setCodeInput('');
           setStreamError(null);
+          setTalkError(null);
         };
 
         dc.onopen = markChannelOpen;
@@ -524,6 +569,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         };
 
         dc.onclose = () => {
+          stopTalkHardware();
           setRemoteStream(null);
           setToken(null);
           setTransportKind('disconnected');
@@ -535,12 +581,27 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         cleaned,
         peerId,
         async (peerDoc) => {
-          if (disposed || !peerDoc) return;
+          if (disposed) return;
+
+          if (!peerDoc) {
+            if (sawPeerDoc && !connected) {
+              disposed = true;
+              window.clearTimeout(failTimeout);
+              if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+              cleanupConnections();
+              setPairBusy(false);
+              setPairStatusNote(null);
+              setPairError('Monitor closed the pairing session.');
+            }
+            return;
+          }
+          sawPeerDoc = true;
 
           if (peerDoc.status === 'rejected') {
             disposed = true;
             window.clearTimeout(failTimeout);
             if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+            void deleteSignalPeerDoc(cleaned, peerId);
             cleanupConnections();
             setPairBusy(false);
             setPairStatusNote(null);
@@ -552,6 +613,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             disposed = true;
             window.clearTimeout(failTimeout);
             if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+            void deleteSignalPeerDoc(cleaned, peerId);
             cleanupConnections();
             setPairBusy(false);
             setPairStatusNote(null);
@@ -579,6 +641,16 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               remoteDescriptionSet = true;
               applyPendingMonitorIce();
 
+              let audioTransceiver = pc.getTransceivers().find(
+                (t) => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio',
+              );
+              if (!audioTransceiver) {
+                audioTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
+              } else {
+                audioTransceiver.direction = 'sendrecv';
+              }
+              rtcTalkSenderRef.current = audioTransceiver.sender;
+
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
               await waitForIceGathering(pc, 1800);
@@ -596,6 +668,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               disposed = true;
               window.clearTimeout(failTimeout);
               if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
+              void deleteSignalPeerDoc(cleaned, peerId);
               cleanupConnections();
               setPairBusy(false);
               setPairStatusNote(null);
@@ -617,7 +690,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         },
       );
     },
-    [cleanupConnections, enqueueEnvelope],
+    [cleanupConnections, enqueueEnvelope, stopTalkHardware],
   );
 
   // Auto-pair if opened via QR code URL (?view=companion&code=XXXXXX)
@@ -803,12 +876,92 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     }
   };
 
+  const startTalking = useCallback(async () => {
+    if (talkWantedRef.current || talkStartingRef.current) return;
+    if (transportKind !== 'webrtc' || !rtcTalkSenderRef.current || rtcDcRef.current?.readyState !== 'open') {
+      setTalkError('Push-to-talk requires an active direct WebRTC connection.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setTalkError('Microphone access requires HTTPS or localhost.');
+      return;
+    }
+
+    talkWantedRef.current = true;
+    talkStartingRef.current = true;
+    setTalkError(null);
+    setTalking(true);
+    try {
+      rtcDcRef.current.send(JSON.stringify({ type: 'talk:state', active: true }));
+    } catch {
+      // ignore
+    }
+
+    try {
+      const micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+      if (!talkWantedRef.current || !rtcTalkSenderRef.current) {
+        for (const track of micStream.getTracks()) track.stop();
+        return;
+      }
+      const micTrack = micStream.getAudioTracks()[0];
+      if (!micTrack) {
+        for (const track of micStream.getTracks()) track.stop();
+        throw new Error('No microphone track available.');
+      }
+      talkStreamRef.current = micStream;
+      await rtcTalkSenderRef.current.replaceTrack(micTrack);
+    } catch (err) {
+      stopTalkHardware();
+      const msg =
+        err instanceof DOMException && err.name === 'NotAllowedError'
+          ? 'Microphone permission denied. Allow mic access in browser settings to talk.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to access microphone.';
+      setTalkError(msg);
+    } finally {
+      talkStartingRef.current = false;
+    }
+  }, [stopTalkHardware, transportKind]);
+
+  const stopTalking = useCallback(() => {
+    stopTalkHardware();
+  }, [stopTalkHardware]);
+
+  useEffect(() => {
+    if (!talking) return;
+    const handleGlobalRelease = () => {
+      stopTalkHardware();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        stopTalkHardware();
+      }
+    };
+    window.addEventListener('blur', handleGlobalRelease);
+    window.addEventListener('pointercancel', handleGlobalRelease);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('blur', handleGlobalRelease);
+      window.removeEventListener('pointercancel', handleGlobalRelease);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [stopTalkHardware, talking]);
+
   const handleDisconnect = () => {
+    stopTalkHardware();
     if (transportKind === 'webrtc' && rtcDcRef.current?.readyState === 'open') {
       rtcDcRef.current.send(JSON.stringify({ type: 'session:leave' }));
     }
     if (activeSignalRef.current) {
-      void updatePeerStatus(activeSignalRef.current.code, activeSignalRef.current.peerId, 'closed');
+      void deleteSignalPeerDoc(activeSignalRef.current.code, activeSignalRef.current.peerId);
     }
     cleanupConnections();
     setToken(null);
@@ -819,6 +972,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     setActivityLog([]);
     setZoom(1);
     setAudioMuted(true);
+    setTalkError(null);
     setDisplayMenuOpen(false);
     setLastPersonSeenAt(null);
     currentBitmapRef.current?.close();
@@ -1002,6 +1156,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     relativeTick,
     Boolean(status?.cameraRunning && (frameMeta?.detections.length ?? 0) > 0),
   );
+  const canPushToTalk = transportKind === 'webrtc' && Boolean(rtcTalkSenderRef.current);
   const linkLabel = transportKind === 'webrtc' ? 'Direct Wi-Fi' : 'Wi-Fi Relay';
 
   const renderDisplayPopover = (darkSurface: boolean) => (
@@ -1292,6 +1447,58 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
 
             <button
               type="button"
+              disabled={!canPushToTalk}
+              aria-pressed={talking}
+              aria-label={talking ? 'Speaking to nursery' : 'Hold to talk to nursery'}
+              title={
+                !canPushToTalk
+                  ? 'Push-to-talk requires direct WebRTC link'
+                  : 'Press and hold to talk to the monitor phone'
+              }
+              onPointerDown={(e) => {
+                if (!canPushToTalk) return;
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore pointer capture error
+                }
+                void startTalking();
+              }}
+              onPointerUp={() => stopTalking()}
+              onPointerCancel={() => stopTalking()}
+              onContextMenu={(e) => e.preventDefault()}
+              onKeyDown={(e) => {
+                if (!canPushToTalk) return;
+                if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+                  e.preventDefault();
+                  void startTalking();
+                }
+              }}
+              onKeyUp={(e) => {
+                if (e.key === ' ' || e.key === 'Enter') {
+                  e.preventDefault();
+                  stopTalking();
+                }
+              }}
+              onBlur={() => {
+                if (talkWantedRef.current) stopTalking();
+              }}
+              className={`min-w-[44px] h-10 px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap select-none touch-none ${
+                !canPushToTalk
+                  ? 'text-white/25 cursor-not-allowed'
+                  : talking
+                    ? 'bg-teal-500 text-slate-950 border border-teal-300 cursor-pointer'
+                    : 'text-white/85 hover:text-white hover:bg-white/10 cursor-pointer'
+              }`}
+            >
+              <Mic className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">{talking ? 'Speaking…' : 'Hold to talk'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setAlertsEnabled((v) => !v)}
               aria-pressed={alertsEnabled}
               aria-label={alertsEnabled ? 'Turn alerts off' : 'Turn alerts on'}
@@ -1471,13 +1678,15 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             <span className={`font-semibold ${activityToneText}`}>{nurseryActivity.label}</span>
             <span className="text-slate-400" aria-hidden="true">·</span>
             <span className="text-slate-500">
-              {!status?.cameraRunning
-                ? 'Camera in standby'
-                : !nurseryAudioActive
-                  ? 'Room mic off'
-                  : audioMuted
-                    ? 'Viewer muted (visual meter active)'
-                    : 'Listening live'}
+              {talking
+                ? 'Speaking to nursery'
+                : !status?.cameraRunning
+                  ? 'Camera in standby'
+                  : !nurseryAudioActive
+                    ? 'Room mic off'
+                    : audioMuted
+                      ? 'Viewer muted (visual meter active)'
+                      : 'Listening live'}
             </span>
           </div>
           {personSeenText && (
@@ -1622,6 +1831,58 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
 
           <button
             type="button"
+            disabled={!canPushToTalk}
+            aria-pressed={talking}
+            aria-label={talking ? 'Speaking to nursery' : 'Hold to talk to nursery'}
+            title={
+              !canPushToTalk
+                ? 'Push-to-talk requires direct WebRTC link'
+                : 'Press and hold to talk to the monitor phone'
+            }
+            onPointerDown={(e) => {
+              if (!canPushToTalk) return;
+              if (e.pointerType === 'mouse' && e.button !== 0) return;
+              e.preventDefault();
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore pointer capture error
+              }
+              void startTalking();
+            }}
+            onPointerUp={() => stopTalking()}
+            onPointerCancel={() => stopTalking()}
+            onContextMenu={(e) => e.preventDefault()}
+            onKeyDown={(e) => {
+              if (!canPushToTalk) return;
+              if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+                e.preventDefault();
+                void startTalking();
+              }
+            }}
+            onKeyUp={(e) => {
+              if (e.key === ' ' || e.key === 'Enter') {
+                e.preventDefault();
+                stopTalking();
+              }
+            }}
+            onBlur={() => {
+              if (talkWantedRef.current) stopTalking();
+            }}
+            className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors select-none touch-none ${
+              !canPushToTalk
+                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                : talking
+                  ? 'bg-teal-700 border-teal-700 text-white shadow-xs cursor-pointer'
+                  : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 cursor-pointer'
+            }`}
+          >
+            <Mic className="w-4 h-4 shrink-0" />
+            <span>{talking ? 'Speaking…' : 'Hold to talk'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setAlertsEnabled((v) => !v)}
             aria-pressed={alertsEnabled}
             className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
@@ -1715,9 +1976,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         </section>
       )}
 
-      {streamError && (
+      {(streamError || talkError) && (
         <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-          {streamError}
+          {talkError || streamError}
         </div>
       )}
     </div>

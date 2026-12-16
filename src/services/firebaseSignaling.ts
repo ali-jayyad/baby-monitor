@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -106,6 +107,27 @@ export function parseIceCandidates(serialized: readonly string[] | undefined): R
   return out;
 }
 
+export async function deleteSignalPeerDoc(code: string, peerId: string): Promise<void> {
+  if (!isValidSignalCode(code) || !isValidSignalId(peerId)) return;
+  try {
+    await deleteDoc(doc(db, 'signalRooms', code, 'peers', peerId));
+  } catch {
+    // non-fatal if already deleted or offline
+  }
+}
+
+export async function deleteRoomPeers(code: string): Promise<void> {
+  if (!isValidSignalCode(code)) return;
+  try {
+    const q = query(collection(db, 'signalRooms', code, 'peers'), limit(10));
+    const snap = await getDocs(q);
+    if (snap.empty) return;
+    await Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+  } catch {
+    // non-fatal during cleanup
+  }
+}
+
 export async function registerMonitorSignalRoom(
   code: string,
   monitorId: string,
@@ -134,6 +156,7 @@ export async function registerMonitorSignalRoom(
         return { ok: true };
       }
       if (data.status === 'closed' || (typeof data.expiresAtMs === 'number' && data.expiresAtMs < Date.now())) {
+        await deleteRoomPeers(code);
         await deleteDoc(roomRef);
       } else {
         return { ok: false, collision: true };
@@ -165,12 +188,15 @@ export async function closeMonitorSignalRoom(code: string): Promise<void> {
   try {
     const snap = await getDoc(roomRef);
     if (!snap.exists()) return;
+    await deleteRoomPeers(code);
     const data = snap.data() as Partial<SignalRoomDoc>;
-    if (data.status === 'closed') return;
-    await updateDoc(roomRef, {
-      status: 'closed',
-      updatedAt: serverTimestamp(),
-    });
+    if (data.status !== 'closed') {
+      await updateDoc(roomRef, {
+        status: 'closed',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await deleteDoc(roomRef);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes('offline') || msg.includes('not-found') || msg.includes('No document')) {

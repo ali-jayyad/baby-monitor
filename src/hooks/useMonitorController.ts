@@ -24,6 +24,7 @@ import {
 import {
   closeMonitorSignalRoom,
   createSignalId,
+  deleteSignalPeerDoc,
   parseIceCandidates,
   registerMonitorSignalRoom,
   rejectMonitorPeer,
@@ -108,10 +109,13 @@ interface RtcPeerEntry {
   metaDc: RTCDataChannel | null;
   videoSender: RTCRtpSender | null;
   audioSender: RTCRtpSender | null;
+  talkTrack: MediaStreamTrack | null;
+  talking: boolean;
   appliedViewerIceCount: number;
   remoteDescriptionSet: boolean;
   unsubSignal: (() => void) | null;
   handshakeTimer: number | null;
+  cleanupTimer: number | null;
 }
 
 export interface MonitorController {
@@ -123,6 +127,7 @@ export interface MonitorController {
   torchPending: boolean;
   audioSupported: boolean;
   soundLevel: number;
+  viewerTalking: boolean;
   wakeLockActive: boolean;
   modelState: 'idle' | 'loading' | 'ready' | 'error';
   modelError: string | null;
@@ -188,6 +193,7 @@ export function useMonitorController(): MonitorController {
   );
   const [pairingError, setPairingError] = useState<string | null>(null);
   const [signalConnected, setSignalConnected] = useState(false);
+  const [viewerTalking, setViewerTalking] = useState(false);
 
   const monitorIdRef = useRef<string>(createSignalId('mon'));
   const activeRoomCodeRef = useRef<string | null>(null);
@@ -196,6 +202,8 @@ export function useMonitorController(): MonitorController {
   const peerIdToSessionRef = useRef<Map<string, string>>(new Map());
 
   const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const talkAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const talkStreamRef = useRef<MediaStream | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const videoTrackRef = useRef<MediaStreamTrack | null>(null);
   const audioTrackRef = useRef<MediaStreamTrack | null>(null);
@@ -472,11 +480,64 @@ export function useMonitorController(): MonitorController {
     [applyTorchHardware, pushStatusToPeers],
   );
 
+  const hasPendingHandshakeOnRoom = useCallback((roomCode: string) => {
+    for (const peer of rtcPeersRef.current.values()) {
+      if (peer.roomCode === roomCode && peer.ctrlDc?.readyState !== 'open') {
+        return true;
+      }
+    }
+    return false;
+  }, []);
+
+  const closeRoomIfRotatedAndIdle = useCallback(
+    (roomCode: string) => {
+      if (
+        roomCode &&
+        roomCode !== activeRoomCodeRef.current &&
+        !hasPendingHandshakeOnRoom(roomCode)
+      ) {
+        void closeMonitorSignalRoom(roomCode);
+      }
+    },
+    [hasPendingHandshakeOnRoom],
+  );
+
+  const syncViewerTalkingState = useCallback(() => {
+    let anyTalking = false;
+    for (const peer of rtcPeersRef.current.values()) {
+      if (peer.talking) {
+        anyTalking = true;
+        break;
+      }
+    }
+    setViewerTalking(anyTalking);
+    if (audioTrackRef.current) {
+      // Temporarily duck nursery mic while parent speaks to avoid speaker echo loop
+      audioTrackRef.current.enabled = anyTalking ? false : settingsRef.current.audioEnabled;
+    }
+  }, []);
+
+  const removePeerTalkTrack = useCallback((peer: RtcPeerEntry) => {
+    if (peer.talkTrack && talkStreamRef.current) {
+      try {
+        talkStreamRef.current.removeTrack(peer.talkTrack);
+      } catch {
+        // ignore
+      }
+    }
+    peer.talkTrack = null;
+    peer.talking = false;
+  }, []);
+
   const closeAllRtcPeers = useCallback(() => {
     for (const peer of rtcPeersRef.current.values()) {
       if (peer.handshakeTimer !== null) {
         window.clearTimeout(peer.handshakeTimer);
       }
+      if (peer.cleanupTimer !== null) {
+        window.clearTimeout(peer.cleanupTimer);
+      }
+      removePeerTalkTrack(peer);
       peer.unsubSignal?.();
       try {
         peer.metaDc?.close();
@@ -488,16 +549,22 @@ export function useMonitorController(): MonitorController {
     }
     rtcPeersRef.current.clear();
     peerIdToSessionRef.current.clear();
-  }, []);
+    syncViewerTalkingState();
+  }, [removePeerTalkTrack, syncViewerTalkingState]);
 
   const revokeAllCompanions = useCallback(() => {
+    const roomsToCheck = new Set<string>();
     for (const peer of rtcPeersRef.current.values()) {
-      void updatePeerStatus(peer.roomCode, peer.peerId, 'closed');
+      roomsToCheck.add(peer.roomCode);
+      void deleteSignalPeerDoc(peer.roomCode, peer.peerId);
     }
     pairingManagerRef.current.revokeAll();
     closeAllRtcPeers();
+    for (const roomCode of roomsToCheck) {
+      closeRoomIfRotatedAndIdle(roomCode);
+    }
     syncPairingSnapshot();
-  }, [closeAllRtcPeers, syncPairingSnapshot]);
+  }, [closeAllRtcPeers, closeRoomIfRotatedAndIdle, syncPairingSnapshot]);
 
   const revokeCompanion = useCallback(
     (sessionId: string) => {
@@ -507,8 +574,12 @@ export function useMonitorController(): MonitorController {
         if (rtc.handshakeTimer !== null) {
           window.clearTimeout(rtc.handshakeTimer);
         }
+        if (rtc.cleanupTimer !== null) {
+          window.clearTimeout(rtc.cleanupTimer);
+        }
+        removePeerTalkTrack(rtc);
         rtc.unsubSignal?.();
-        void updatePeerStatus(rtc.roomCode, rtc.peerId, 'closed');
+        void deleteSignalPeerDoc(rtc.roomCode, rtc.peerId);
         peerIdToSessionRef.current.delete(rtc.peerId);
         try {
           rtc.metaDc?.close();
@@ -518,10 +589,12 @@ export function useMonitorController(): MonitorController {
           // ignore
         }
         rtcPeersRef.current.delete(sessionId);
+        syncViewerTalkingState();
+        closeRoomIfRotatedAndIdle(rtc.roomCode);
       }
       syncPairingSnapshot();
     },
-    [syncPairingSnapshot],
+    [closeRoomIfRotatedAndIdle, removePeerTalkTrack, syncPairingSnapshot, syncViewerTalkingState],
   );
 
   const regenerateCode = useCallback(() => {
@@ -563,8 +636,12 @@ export function useMonitorController(): MonitorController {
       }
       if (streamRef.current && audioTrackRef.current) {
         audioSender = pc.addTrack(audioTrackRef.current, streamRef.current);
+        const audioTransceiver = pc.getTransceivers().find((t) => t.sender === audioSender);
+        if (audioTransceiver) {
+          audioTransceiver.direction = 'sendrecv';
+        }
       } else {
-        audioSender = pc.addTransceiver('audio', { direction: 'sendonly' }).sender;
+        audioSender = pc.addTransceiver('audio', { direction: 'sendrecv' }).sender;
       }
 
       const localIce: RTCIceCandidateInit[] = [];
@@ -590,10 +667,13 @@ export function useMonitorController(): MonitorController {
         metaDc,
         videoSender,
         audioSender,
+        talkTrack: null,
+        talking: false,
         appliedViewerIceCount: 0,
         remoteDescriptionSet: false,
         unsubSignal: null,
         handshakeTimer: null,
+        cleanupTimer: null,
       };
       rtcPeersRef.current.set(sessionId, entry);
       peerIdToSessionRef.current.set(peerId, sessionId);
@@ -603,6 +683,35 @@ export function useMonitorController(): MonitorController {
           revokeCompanion(sessionId);
         }
       }, 30_000);
+
+      pc.ontrack = (trackEvt) => {
+        if (trackEvt.track.kind !== 'audio') return;
+        if (entry.talkTrack && entry.talkTrack.id !== trackEvt.track.id && talkStreamRef.current) {
+          try {
+            talkStreamRef.current.removeTrack(entry.talkTrack);
+          } catch {
+            // ignore
+          }
+        }
+        entry.talkTrack = trackEvt.track;
+        if (!talkStreamRef.current) {
+          talkStreamRef.current = new MediaStream();
+        }
+        if (!talkStreamRef.current.getTracks().some((t) => t.id === trackEvt.track.id)) {
+          talkStreamRef.current.addTrack(trackEvt.track);
+        }
+        if (!talkAudioElRef.current) {
+          const a = document.createElement('audio');
+          a.autoplay = true;
+          a.muted = false;
+          a.setAttribute('playsinline', '');
+          talkAudioElRef.current = a;
+        }
+        if (talkAudioElRef.current.srcObject !== talkStreamRef.current) {
+          talkAudioElRef.current.srcObject = talkStreamRef.current;
+        }
+        void talkAudioElRef.current.play().catch(() => {});
+      };
 
       pc.onicecandidate = (iceEvt) => {
         if (!iceEvt.candidate) {
@@ -634,6 +743,16 @@ export function useMonitorController(): MonitorController {
         entry.unsubSignal?.();
         entry.unsubSignal = null;
         void updatePeerStatus(roomCode, peerId, 'connected');
+        // Delete handshake doc shortly after both sides enter P2P mode
+        if (entry.cleanupTimer !== null) {
+          window.clearTimeout(entry.cleanupTimer);
+        }
+        entry.cleanupTimer = window.setTimeout(() => {
+          entry.cleanupTimer = null;
+          void deleteSignalPeerDoc(roomCode, peerId).then(() => {
+            closeRoomIfRotatedAndIdle(roomCode);
+          });
+        }, 2500);
         ctrlDc.send(JSON.stringify({ type: 'status', payload: statusSnapshotRef.current }));
       };
 
@@ -644,6 +763,7 @@ export function useMonitorController(): MonitorController {
             type: string;
             requestId?: string;
             on?: boolean;
+            active?: boolean;
           };
           if (payload.type === 'torch:set' && payload.requestId) {
             void handleIncomingTorchCommand(Boolean(payload.on), ({ status, error }) => {
@@ -658,6 +778,12 @@ export function useMonitorController(): MonitorController {
                 );
               }
             });
+          } else if (payload.type === 'talk:state') {
+            entry.talking = Boolean(payload.active);
+            syncViewerTalkingState();
+            if (entry.talking && talkAudioElRef.current) {
+              void talkAudioElRef.current.play().catch(() => {});
+            }
           } else if (payload.type === 'session:leave') {
             revokeCompanion(sessionId);
           }
@@ -671,12 +797,21 @@ export function useMonitorController(): MonitorController {
           window.clearTimeout(entry.handshakeTimer);
           entry.handshakeTimer = null;
         }
+        if (entry.cleanupTimer !== null) {
+          window.clearTimeout(entry.cleanupTimer);
+          entry.cleanupTimer = null;
+        }
+        removePeerTalkTrack(entry);
         entry.unsubSignal?.();
         entry.unsubSignal = null;
+        void deleteSignalPeerDoc(roomCode, peerId).then(() => {
+          closeRoomIfRotatedAndIdle(roomCode);
+        });
         if (rtcPeersRef.current.has(sessionId)) {
           pairingManagerRef.current.revokeById(sessionId);
           rtcPeersRef.current.delete(sessionId);
           peerIdToSessionRef.current.delete(peerId);
+          syncViewerTalkingState();
           syncPairingSnapshot();
         }
       };
@@ -710,6 +845,7 @@ export function useMonitorController(): MonitorController {
           roomCode,
           peerId,
           (updated) => {
+            if (ctrlDc.readyState === 'open') return;
             if (!updated || updated.status === 'rejected' || updated.status === 'closed') {
               revokeCompanion(sessionId);
               return;
@@ -751,7 +887,14 @@ export function useMonitorController(): MonitorController {
         revokeCompanion(sessionId);
       }
     },
-    [handleIncomingTorchCommand, revokeCompanion, syncPairingSnapshot],
+    [
+      closeRoomIfRotatedAndIdle,
+      handleIncomingTorchCommand,
+      removePeerTalkTrack,
+      revokeCompanion,
+      syncPairingSnapshot,
+      syncViewerTalkingState,
+    ],
   );
 
   // Firebase Firestore signaling for 6-digit code & QR code WebRTC P2P pairing
@@ -763,9 +906,11 @@ export function useMonitorController(): MonitorController {
 
     const currentCode = pairingState.code;
     const currentExpiresAt = pairingState.codeExpiresAt;
+    const prevCode = activeRoomCodeRef.current;
+    activeRoomCodeRef.current = currentCode;
 
-    if (activeRoomCodeRef.current && activeRoomCodeRef.current !== currentCode) {
-      void closeMonitorSignalRoom(activeRoomCodeRef.current);
+    if (prevCode && prevCode !== currentCode && !hasPendingHandshakeOnRoom(prevCode)) {
+      void closeMonitorSignalRoom(prevCode);
     }
 
     const setupRoom = async () => {
@@ -790,7 +935,6 @@ export function useMonitorController(): MonitorController {
         return;
       }
 
-      activeRoomCodeRef.current = currentCode;
       setSignalConnected(true);
       setPairingError(null);
 
@@ -834,9 +978,15 @@ export function useMonitorController(): MonitorController {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       unsubPeers?.();
     };
-  }, [pairingState.code, pairingState.codeExpiresAt, handleIncomingViewerJoin, syncPairingSnapshot]);
+  }, [
+    pairingState.code,
+    pairingState.codeExpiresAt,
+    handleIncomingViewerJoin,
+    hasPendingHandshakeOnRoom,
+    syncPairingSnapshot,
+  ]);
 
-  // Periodically sync expiry state (5-min code expiry) & close room on unmount
+  // Periodically sync expiry state (5-min code expiry) & close room on unmount / tab close
   useEffect(() => {
     const expiryTimer = window.setInterval(() => {
       const before = pairingManagerRef.current.getSnapshot().code;
@@ -846,8 +996,16 @@ export function useMonitorController(): MonitorController {
       }
     }, 15_000);
 
+    const handlePageHide = () => {
+      if (activeRoomCodeRef.current) {
+        void closeMonitorSignalRoom(activeRoomCodeRef.current);
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+
     return () => {
       window.clearInterval(expiryTimer);
+      window.removeEventListener('pagehide', handlePageHide);
       if (activeRoomCodeRef.current) {
         void closeMonitorSignalRoom(activeRoomCodeRef.current);
       }
@@ -1312,6 +1470,22 @@ export function useMonitorController(): MonitorController {
     setCameraError(null);
     setBackgroundNotice(null);
 
+    // Prime talkback audio output element inside the Start Monitor user gesture for iOS Safari
+    if (typeof document !== 'undefined') {
+      if (!talkAudioElRef.current) {
+        const a = document.createElement('audio');
+        a.autoplay = true;
+        a.muted = false;
+        a.setAttribute('playsinline', '');
+        talkAudioElRef.current = a;
+      }
+      if (!talkStreamRef.current) {
+        talkStreamRef.current = new MediaStream();
+      }
+      talkAudioElRef.current.srcObject = talkStreamRef.current;
+      void talkAudioElRef.current.play().catch(() => {});
+    }
+
     void ensureModelLoaded();
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1442,9 +1616,16 @@ export function useMonitorController(): MonitorController {
   useEffect(() => {
     return () => {
       stopMonitor(null);
+      closeAllRtcPeers();
+      if (talkAudioElRef.current) {
+        talkAudioElRef.current.pause();
+        talkAudioElRef.current.srcObject = null;
+        talkAudioElRef.current = null;
+      }
+      talkStreamRef.current = null;
       void detectorRef.current?.dispose();
     };
-  }, [stopMonitor]);
+  }, [closeAllRtcPeers, stopMonitor]);
 
   const toggleTorch = useCallback(async () => {
     if (!runningRef.current || torchPending) return;
@@ -1517,6 +1698,7 @@ export function useMonitorController(): MonitorController {
     torchPending,
     audioSupported,
     soundLevel,
+    viewerTalking,
     wakeLockActive,
     modelState,
     modelError,
