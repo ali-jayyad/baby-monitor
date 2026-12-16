@@ -6,6 +6,7 @@ import { DetectionTab } from './components/DetectionTab';
 import { CompanionTab } from './components/CompanionTab';
 import { CompanionViewer } from './components/CompanionViewer';
 import { OfflineIndicator } from './components/OfflineInstallUI';
+import { withAppBase } from './shared/basePath';
 
 type PhoneTab = 'monitor' | 'detection' | 'companion';
 
@@ -32,9 +33,18 @@ function PhoneMonitorShell({ onSwitchToCompanion }: { onSwitchToCompanion: () =>
       {/* Minimalist 3-zone Top Bar */}
       <header className="sticky top-0 z-30 h-12 md:h-14 px-4 sm:px-6 bg-white/90 backdrop-blur-md border-b border-slate-200 pt-safe">
         <div className="max-w-6xl mx-auto h-full flex items-center justify-between gap-8">
-          <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            Local Nest
-          </span>
+          <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+            <img
+              src={withAppBase('icon.svg')}
+              alt=""
+              width={28}
+              height={28}
+              className="w-7 h-7 rounded-lg shrink-0"
+            />
+            <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
+              Local Nest
+            </span>
+          </div>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium" aria-label="Primary">
             {(
@@ -166,9 +176,18 @@ export default function App() {
       <div className="min-h-screen bg-[#F7F8FA] text-slate-900">
         <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-white/90 backdrop-blur-md border-b border-slate-200 pt-safe">
           <div className="max-w-6xl mx-auto h-full flex items-center justify-between gap-8">
-            <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-              Local Nest
-            </span>
+            <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+              <img
+                src={withAppBase('icon.svg')}
+                alt=""
+                width={28}
+                height={28}
+                className="w-7 h-7 rounded-lg shrink-0"
+              />
+              <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
+                Local Nest
+              </span>
+            </div>
             <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-500">
               <button
                 type="button"

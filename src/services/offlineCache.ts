@@ -14,10 +14,10 @@ export const OFFLINE_UPDATED_EVENT = 'local-nest-offline-updated';
 const BASE_OFFLINE_ASSETS: readonly OfflineAsset[] = [
   { path: getAppBasePath(), label: 'App shell (HTML)', approxBytes: 4_000 },
   { path: withAppBase('models/yolo26n.onnx'), label: 'YOLO26n ONNX model', approxBytes: 9_942_005 },
-  { path: withAppBase('apple-touch-icon.png'), label: 'iOS Home Screen icon', approxBytes: 1_349 },
-  { path: withAppBase('pwa-192x192.png'), label: 'App icon (192px)', approxBytes: 1_501 },
-  { path: withAppBase('pwa-512x512.png'), label: 'App icon (512px)', approxBytes: 8_916 },
-  { path: withAppBase('icon.svg'), label: 'Vector icon', approxBytes: 848 },
+  { path: withAppBase('apple-touch-icon.png'), label: 'iOS Home Screen icon', approxBytes: 28_500 },
+  { path: withAppBase('pwa-192x192.png'), label: 'App icon (192px)', approxBytes: 32_500 },
+  { path: withAppBase('pwa-512x512.png'), label: 'App icon (512px)', approxBytes: 227_000 },
+  { path: withAppBase('icon.svg'), label: 'Vector icon', approxBytes: 1_100 },
 ];
 
 const WASM_RUNTIME_ASSETS: readonly OfflineAsset[] = [
