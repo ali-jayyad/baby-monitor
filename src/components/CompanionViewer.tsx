@@ -15,6 +15,7 @@ import {
   Minimize2,
   Pentagon,
   QrCode,
+  RefreshCw,
   Scan,
   ShieldCheck,
   SlidersHorizontal,
@@ -23,6 +24,8 @@ import {
   Volume2,
   VolumeX,
   Waves,
+  Wifi,
+  WifiOff,
   X,
   Gauge,
 } from 'lucide-react';
@@ -41,6 +44,13 @@ import {
   summarizeNurseryActivity,
   type NurseryEvent,
 } from '../shared/alerts';
+import {
+  ICE_DISCONNECT_GRACE_MS,
+  MAX_AUTO_RECONNECT_ATTEMPTS,
+  isPermanentPairingRejection,
+  shouldAutoReconnect,
+  type ViewerLinkHealth,
+} from '../shared/reconnect';
 import { normalizePairingCode, parseQrCodePayload } from '../shared/signaling';
 import {
   DataChannelFrameAssembler,
@@ -137,6 +147,29 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const displayFlagsRef = useRef({ showBoxes: true, showHeatmap: true });
   displayFlagsRef.current = { showBoxes, showHeatmap };
 
+  const [linkHealth, setLinkHealth] = useState<ViewerLinkHealth>('connected');
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [reconnectMessage, setReconnectMessage] = useState<string | null>(null);
+  const [isBrowserOnline, setIsBrowserOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  );
+
+  const tokenRef = useRef<string | null>(null);
+  tokenRef.current = token;
+  const reconnectCodeRef = useRef<string>(initialUrlCodeRef.current);
+  const userDisconnectedRef = useRef(false);
+  const revokedByMonitorRef = useRef(false);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const iceDisconnectTimerRef = useRef<number | null>(null);
+  const pcGenRef = useRef(0);
+  const startPairingRef = useRef<
+    ((rawCode: string, opts?: { isReconnect?: boolean }) => Promise<void>) | null
+  >(null);
+  const scheduleReconnectRef = useRef<
+    ((reason: string, permanentRejection?: boolean) => void) | null
+  >(null);
+
   const signalUnsubRef = useRef<(() => void) | null>(null);
   const peerCleanupTimerRef = useRef<number | null>(null);
   const activeSignalRef = useRef<{ code: string; peerId: string } | null>(null);
@@ -216,6 +249,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   }, []);
 
   const cleanupConnections = useCallback(() => {
+    pcGenRef.current += 1;
+    if (iceDisconnectTimerRef.current !== null) {
+      window.clearTimeout(iceDisconnectTimerRef.current);
+      iceDisconnectTimerRef.current = null;
+    }
     stopTalkHardware();
     for (const pending of pendingRtcAnswerResolvers.current.values()) {
       pending.reject(new Error('Connection closed.'));
@@ -243,6 +281,8 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   useEffect(() => {
     return () => {
       if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+      if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+      if (iceDisconnectTimerRef.current !== null) window.clearTimeout(iceDisconnectTimerRef.current);
       currentBitmapRef.current?.close();
       cleanupConnections();
     };
@@ -379,17 +419,39 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   }, [token, status?.cameraRunning, frameMeta, alertsEnabled, roiModeEnabled, roiPolygons]);
 
   const startPairingWithCode = useCallback(
-    async (rawCode: string) => {
+    async (rawCode: string, opts?: { isReconnect?: boolean }) => {
+      const isReconnect = Boolean(opts?.isReconnect);
       const cleaned = normalizePairingCode(rawCode);
       if (cleaned.length !== 6) {
-        setPairError('Enter the 6-digit pairing code shown on the camera phone.');
+        if (!isReconnect) {
+          setPairError('Enter the 6-digit pairing code shown on the camera phone.');
+        } else {
+          scheduleReconnectRef.current?.('Invalid pairing code for reconnect.', true);
+        }
         return;
       }
 
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+
+      reconnectCodeRef.current = cleaned;
+      if (!isReconnect) {
+        userDisconnectedRef.current = false;
+        revokedByMonitorRef.current = false;
+        reconnectAttemptRef.current = 0;
+        setReconnectAttempt(0);
+        setReconnectMessage(null);
+      } else {
+        setLinkHealth('reconnecting');
+      }
+
       cleanupConnections();
+      const myGen = pcGenRef.current;
       setPairBusy(true);
       setPairError(null);
-      setPairStatusNote('Checking pairing code…');
+      setPairStatusNote(isReconnect ? 'Reconnecting to monitor…' : 'Checking pairing code…');
 
       const peerId = createSignalId('vw');
       const uaLabel =
@@ -401,25 +463,41 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       try {
         joinResult = await joinSignalRoomAsViewer(cleaned, peerId, uaLabel);
       } catch (err) {
+        if (pcGenRef.current !== myGen) return;
         setPairBusy(false);
         setPairStatusNote(null);
-        setPairError(
+        const msg =
           err instanceof Error
             ? 'Unable to reach Firebase signaling. Check your connection and try again.'
-            : 'Unable to reach Firebase signaling.',
-        );
+            : 'Unable to reach Firebase signaling.';
+        if (isReconnect) {
+          scheduleReconnectRef.current?.(msg, false);
+        } else {
+          setPairError(msg);
+        }
         return;
       }
+
+      if (pcGenRef.current !== myGen) return;
 
       if (!joinResult.ok) {
         setPairBusy(false);
         setPairStatusNote(null);
-        setPairError(joinResult.error);
+        if (isReconnect) {
+          scheduleReconnectRef.current?.(
+            joinResult.error,
+            isPermanentPairingRejection(joinResult.error),
+          );
+        } else {
+          setPairError(joinResult.error);
+        }
         return;
       }
 
       activeSignalRef.current = { code: cleaned, peerId };
-      let handshakeStage = 'Waiting for camera monitor in Firebase…';
+      let handshakeStage = isReconnect
+        ? 'Restoring link via Firebase…'
+        : 'Waiting for camera monitor in Firebase…';
       setPairStatusNote(handshakeStage);
 
       const pc = createPeerConnection();
@@ -437,8 +515,10 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       let sawPeerDoc = false;
       let iceFlushTimer: number | null = null;
 
+      const isStale = () => disposed || pcGenRef.current !== myGen;
+
       const flushLocalIce = () => {
-        if (!answerSent || disposed || localIce.length <= sentIceCount) return;
+        if (!answerSent || isStale() || localIce.length <= sentIceCount) return;
         const capped = localIce.slice(0, 30);
         sentIceCount = capped.length;
         void updateViewerIce(cleaned, peerId, capped);
@@ -464,19 +544,24 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       };
 
       const failTimeout = window.setTimeout(() => {
-        if (!connected && !disposed) {
+        if (!connected && !isStale()) {
           disposed = true;
           if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
           void deleteSignalPeerDoc(cleaned, peerId);
           cleanupConnections();
           setPairBusy(false);
           setPairStatusNote(null);
-          setPairError(buildFailureDetail('Timed out establishing peer-to-peer link'));
+          const msg = buildFailureDetail('Timed out establishing peer-to-peer link');
+          if (isReconnect) {
+            scheduleReconnectRef.current?.('Timed out restoring connection', false);
+          } else {
+            setPairError(msg);
+          }
         }
       }, 22_000);
 
       pc.onicecandidate = (evt) => {
-        if (disposed) return;
+        if (isStale()) return;
         if (!evt.candidate) {
           flushLocalIce();
           return;
@@ -494,7 +579,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       };
 
       const failIceConnection = () => {
-        if (disposed || connected) return;
+        if (isStale() || connected) return;
         disposed = true;
         window.clearTimeout(failTimeout);
         if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
@@ -502,34 +587,121 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         cleanupConnections();
         setPairBusy(false);
         setPairStatusNote(null);
-        setPairError(buildFailureDetail('Direct WebRTC peer connection failed'));
+        const msg = buildFailureDetail('Direct WebRTC peer connection failed');
+        if (isReconnect) {
+          scheduleReconnectRef.current?.('Connection failed — retrying…', false);
+        } else {
+          setPairError(msg);
+        }
+      };
+
+      const handlePostConnectDrop = (reason: string) => {
+        if (isStale() || !connected) return;
+        disposed = true;
+        if (iceDisconnectTimerRef.current !== null) {
+          window.clearTimeout(iceDisconnectTimerRef.current);
+          iceDisconnectTimerRef.current = null;
+        }
+        cleanupConnections();
+        setTransportKind('disconnected');
+        if (userDisconnectedRef.current) return;
+        if (revokedByMonitorRef.current) {
+          setLinkHealth('disconnected');
+          setReconnectMessage('Monitor stopped or ended this viewer session.');
+          return;
+        }
+        scheduleReconnectRef.current?.(reason, false);
       };
 
       pc.oniceconnectionstatechange = () => {
-        if (disposed || connected) return;
-        if (pc.iceConnectionState === 'checking') {
-          handshakeStage = 'Firebase signaling complete · checking direct P2P path…';
-          setPairStatusNote(handshakeStage);
+        if (isStale()) return;
+        if (!connected) {
+          if (pc.iceConnectionState === 'checking') {
+            handshakeStage = 'Firebase signaling complete · checking direct P2P path…';
+            setPairStatusNote(handshakeStage);
+          } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+            handshakeStage = 'P2P path found · opening media & control channel…';
+            setPairStatusNote(handshakeStage);
+          } else if (pc.iceConnectionState === 'failed') {
+            failIceConnection();
+          }
+          return;
+        }
+
+        // Connected-phase Wi-Fi drop detection with short grace period
+        if (pc.iceConnectionState === 'disconnected') {
+          setLinkHealth('reconnecting');
+          setReconnectMessage('Connection interrupted — restoring link…');
+          if (iceDisconnectTimerRef.current === null) {
+            iceDisconnectTimerRef.current = window.setTimeout(() => {
+              iceDisconnectTimerRef.current = null;
+              if (
+                !isStale() &&
+                connected &&
+                (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed')
+              ) {
+                handlePostConnectDrop('Wi-Fi connection lost — reconnecting…');
+              }
+            }, ICE_DISCONNECT_GRACE_MS);
+          }
         } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-          handshakeStage = 'P2P path found · opening media & control channel…';
-          setPairStatusNote(handshakeStage);
+          if (iceDisconnectTimerRef.current !== null) {
+            window.clearTimeout(iceDisconnectTimerRef.current);
+            iceDisconnectTimerRef.current = null;
+          }
+          setLinkHealth('connected');
+          setReconnectMessage(null);
+          reconnectAttemptRef.current = 0;
+          setReconnectAttempt(0);
         } else if (pc.iceConnectionState === 'failed') {
-          failIceConnection();
+          handlePostConnectDrop('Connection lost — reconnecting…');
         }
       };
 
       pc.onconnectionstatechange = () => {
-        if (disposed || connected) return;
-        if (pc.connectionState === 'connecting') {
-          handshakeStage = 'Establishing direct WebRTC P2P link…';
-          setPairStatusNote(handshakeStage);
+        if (isStale()) return;
+        if (!connected) {
+          if (pc.connectionState === 'connecting') {
+            handshakeStage = 'Establishing direct WebRTC P2P link…';
+            setPairStatusNote(handshakeStage);
+          } else if (pc.connectionState === 'failed') {
+            failIceConnection();
+          }
+          return;
+        }
+
+        if (pc.connectionState === 'disconnected') {
+          setLinkHealth('reconnecting');
+          setReconnectMessage('Connection interrupted — restoring link…');
+          if (iceDisconnectTimerRef.current === null) {
+            iceDisconnectTimerRef.current = window.setTimeout(() => {
+              iceDisconnectTimerRef.current = null;
+              if (
+                !isStale() &&
+                connected &&
+                (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')
+              ) {
+                handlePostConnectDrop('Wi-Fi connection lost — reconnecting…');
+              }
+            }, ICE_DISCONNECT_GRACE_MS);
+          }
+        } else if (pc.connectionState === 'connected') {
+          if (iceDisconnectTimerRef.current !== null) {
+            window.clearTimeout(iceDisconnectTimerRef.current);
+            iceDisconnectTimerRef.current = null;
+          }
+          setLinkHealth('connected');
+          setReconnectMessage(null);
+          reconnectAttemptRef.current = 0;
+          setReconnectAttempt(0);
         } else if (pc.connectionState === 'failed') {
-          failIceConnection();
+          handlePostConnectDrop('Connection lost — reconnecting…');
         }
       };
 
       const inboundStream = new MediaStream();
       pc.ontrack = (event) => {
+        if (isStale()) return;
         const incoming = event.streams[0];
         if (incoming) {
           for (const t of incoming.getTracks()) {
@@ -544,12 +716,13 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       };
 
       pc.ondatachannel = (event) => {
+        if (isStale()) return;
         const dc = event.channel;
 
         if (dc.label === 'local_nest_meta') {
           rtcMetaDcRef.current = dc;
           dc.onmessage = (msgEvt) => {
-            if (typeof msgEvt.data !== 'string') return;
+            if (isStale() || typeof msgEvt.data !== 'string') return;
             try {
               const parsed = JSON.parse(msgEvt.data) as {
                 type: string;
@@ -591,12 +764,20 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         rtcDcRef.current = dc;
 
         const markChannelOpen = () => {
-          if (connected || disposed) return;
+          if (connected || isStale()) return;
           connected = true;
           window.clearTimeout(failTimeout);
           if (iceFlushTimer !== null) {
             window.clearTimeout(iceFlushTimer);
             iceFlushTimer = null;
+          }
+          if (iceDisconnectTimerRef.current !== null) {
+            window.clearTimeout(iceDisconnectTimerRef.current);
+            iceDisconnectTimerRef.current = null;
+          }
+          if (reconnectTimerRef.current !== null) {
+            window.clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
           }
           // Stop listening to Firestore signaling once WebRTC DataChannels are open
           signalUnsubRef.current?.();
@@ -609,6 +790,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             peerCleanupTimerRef.current = null;
             void deleteSignalPeerDoc(cleaned, peerId);
           }, 2500);
+          revokedByMonitorRef.current = false;
+          reconnectAttemptRef.current = 0;
+          setReconnectAttempt(0);
+          setLinkHealth('connected');
+          setReconnectMessage(null);
           setPairBusy(false);
           setPairStatusNote(null);
           setTransportKind('webrtc');
@@ -624,6 +810,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         }
 
         dc.onmessage = (msgEvt) => {
+          if (isStale()) return;
           if (msgEvt.data instanceof ArrayBuffer) {
             const assembled = assembler.push(new Uint8Array(msgEvt.data));
             if (assembled) enqueueEnvelope(assembled);
@@ -636,9 +823,22 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 status?: MonitorStatusSnapshot;
                 sdp?: string;
                 error?: string;
+                code?: string;
+                reason?: string;
               };
               if (parsed.type === 'status' && parsed.payload) {
                 setStatus(parsed.payload);
+              } else if (parsed.type === 'reconnect:code' && parsed.code) {
+                const nextCode = normalizePairingCode(parsed.code);
+                if (nextCode.length === 6) {
+                  reconnectCodeRef.current = nextCode;
+                }
+              } else if (parsed.type === 'session:revoked') {
+                revokedByMonitorRef.current = true;
+                setLinkHealth('disconnected');
+                setReconnectMessage(
+                  parsed.reason || 'Monitor stopped or ended this viewer session.',
+                );
               } else if (parsed.type === 'torch:result' && parsed.requestId) {
                 const pending = pendingTorchResolvers.current.get(parsed.requestId);
                 if (pending) {
@@ -662,11 +862,21 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         };
 
         dc.onclose = () => {
+          if (isStale()) return;
           stopTalkHardware();
           setRemoteStream(null);
-          setToken(null);
           setTransportKind('disconnected');
-          setPairError('Monitor disconnected or stopped.');
+          if (userDisconnectedRef.current) return;
+          if (revokedByMonitorRef.current) {
+            setLinkHealth('disconnected');
+            setReconnectMessage((prev) => prev || 'Monitor stopped or ended this session.');
+            return;
+          }
+          if (tokenRef.current) {
+            scheduleReconnectRef.current?.('Connection lost — reconnecting…', false);
+          } else {
+            setPairError('Monitor disconnected or stopped.');
+          }
         };
       };
 
@@ -674,7 +884,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         cleaned,
         peerId,
         async (peerDoc) => {
-          if (disposed) return;
+          if (isStale()) return;
 
           if (!peerDoc) {
             if (sawPeerDoc && !connected) {
@@ -684,7 +894,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               cleanupConnections();
               setPairBusy(false);
               setPairStatusNote(null);
-              setPairError('Monitor closed the pairing session.');
+              if (isReconnect) {
+                scheduleReconnectRef.current?.('Monitor session reset — retrying…', false);
+              } else {
+                setPairError('Monitor closed the pairing session.');
+              }
             }
             return;
           }
@@ -698,7 +912,12 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             cleanupConnections();
             setPairBusy(false);
             setPairStatusNote(null);
-            setPairError(peerDoc.error || 'Pairing rejected by monitor.');
+            const msg = peerDoc.error || 'Pairing rejected by monitor.';
+            if (isReconnect) {
+              scheduleReconnectRef.current?.(msg, isPermanentPairingRejection(msg));
+            } else {
+              setPairError(msg);
+            }
             return;
           }
 
@@ -710,7 +929,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             cleanupConnections();
             setPairBusy(false);
             setPairStatusNote(null);
-            setPairError('Monitor closed the pairing session.');
+            if (isReconnect) {
+              scheduleReconnectRef.current?.('Monitor closed the room — retrying…', false);
+            } else {
+              setPairError('Monitor closed the pairing session.');
+            }
             return;
           }
 
@@ -731,6 +954,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               await pc.setRemoteDescription(
                 new RTCSessionDescription({ type: 'offer', sdp: peerDoc.offerSdp }),
               );
+              if (isStale()) return;
               remoteDescriptionSet = true;
               applyPendingMonitorIce();
 
@@ -749,7 +973,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
               await waitForIceGathering(pc, 1800);
-              if (disposed) return;
+              if (isStale()) return;
 
               const answerSdp = pc.localDescription?.sdp || answer.sdp || '';
               const initialIce = localIce.slice(0, 30);
@@ -767,26 +991,147 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               cleanupConnections();
               setPairBusy(false);
               setPairStatusNote(null);
-              setPairError(err instanceof Error ? err.message : 'Failed to create P2P answer.');
+              const msg = err instanceof Error ? err.message : 'Failed to create P2P answer.';
+              if (isReconnect) {
+                scheduleReconnectRef.current?.(msg, false);
+              } else {
+                setPairError(msg);
+              }
             }
           } else if (remoteDescriptionSet) {
             applyPendingMonitorIce();
           }
         },
         (err) => {
-          if (disposed) return;
+          if (isStale()) return;
           disposed = true;
           window.clearTimeout(failTimeout);
           if (iceFlushTimer !== null) window.clearTimeout(iceFlushTimer);
           cleanupConnections();
           setPairBusy(false);
           setPairStatusNote(null);
-          setPairError(err.message);
+          if (isReconnect) {
+            scheduleReconnectRef.current?.(err.message, false);
+          } else {
+            setPairError(err.message);
+          }
         },
       );
     },
     [cleanupConnections, enqueueEnvelope, stopTalkHardware],
   );
+
+  startPairingRef.current = startPairingWithCode;
+
+  const scheduleAutoReconnect = useCallback(
+    (reason: string, permanentRejection = false) => {
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+      const decision = shouldAutoReconnect({
+        hasSession: Boolean(tokenRef.current),
+        revokedByMonitor: revokedByMonitorRef.current,
+        userDisconnected: userDisconnectedRef.current,
+        attempt: reconnectAttemptRef.current,
+        isOnline,
+        permanentRejection,
+      });
+
+      if (decision.action === 'stop') {
+        setLinkHealth('disconnected');
+        setReconnectMessage(
+          permanentRejection || revokedByMonitorRef.current
+            ? reason
+            : 'Unable to reconnect automatically. Tap Reconnect to try again.',
+        );
+        return;
+      }
+
+      if (decision.action === 'wait_online') {
+        setLinkHealth('reconnecting');
+        setReconnectMessage('Wi-Fi offline — will reconnect automatically when back online.');
+        return;
+      }
+
+      const nextAttempt = reconnectAttemptRef.current + 1;
+      reconnectAttemptRef.current = nextAttempt;
+      setReconnectAttempt(nextAttempt);
+      setLinkHealth('reconnecting');
+      setReconnectMessage(
+        `${reason} (attempt ${nextAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS})`,
+      );
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (!tokenRef.current || userDisconnectedRef.current || revokedByMonitorRef.current) return;
+        void startPairingRef.current?.(reconnectCodeRef.current, { isReconnect: true });
+      }, decision.delayMs);
+    },
+    [],
+  );
+
+  scheduleReconnectRef.current = scheduleAutoReconnect;
+
+  const triggerManualReconnect = useCallback(() => {
+    if (!reconnectCodeRef.current || reconnectCodeRef.current.length !== 6) return;
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (iceDisconnectTimerRef.current !== null) {
+      window.clearTimeout(iceDisconnectTimerRef.current);
+      iceDisconnectTimerRef.current = null;
+    }
+    revokedByMonitorRef.current = false;
+    userDisconnectedRef.current = false;
+    reconnectAttemptRef.current = 0;
+    setReconnectAttempt(0);
+    setLinkHealth('reconnecting');
+    setReconnectMessage('Reconnecting to camera monitor…');
+    void startPairingRef.current?.(reconnectCodeRef.current, { isReconnect: true });
+  }, []);
+
+  // Automatically pause/resume reconnection when device Wi-Fi goes offline and comes back online
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOffline = () => {
+      setIsBrowserOnline(false);
+      if (tokenRef.current && !userDisconnectedRef.current && !revokedByMonitorRef.current) {
+        if (reconnectTimerRef.current !== null) {
+          window.clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
+        setLinkHealth('reconnecting');
+        setReconnectMessage('Wi-Fi offline — waiting to reconnect automatically…');
+      }
+    };
+    const handleOnline = () => {
+      setIsBrowserOnline(true);
+      if (!tokenRef.current || userDisconnectedRef.current || revokedByMonitorRef.current) {
+        return;
+      }
+      const dcOpen = rtcDcRef.current?.readyState === 'open';
+      const pc = rtcPcRef.current;
+      const pcHealthy =
+        Boolean(pc) &&
+        (pc?.connectionState === 'connected' ||
+          pc?.iceConnectionState === 'connected' ||
+          pc?.iceConnectionState === 'completed');
+      if (!dcOpen || !pcHealthy) {
+        triggerManualReconnect();
+      } else {
+        setLinkHealth('connected');
+        setReconnectMessage(null);
+      }
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [triggerManualReconnect]);
 
   // Auto-pair if opened via QR code URL (?view=companion&code=XXXXXX)
   useEffect(() => {
@@ -1128,6 +1473,17 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   }, [stopTalkHardware, talking]);
 
   const handleDisconnect = () => {
+    userDisconnectedRef.current = true;
+    revokedByMonitorRef.current = false;
+    reconnectAttemptRef.current = 0;
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (iceDisconnectTimerRef.current !== null) {
+      window.clearTimeout(iceDisconnectTimerRef.current);
+      iceDisconnectTimerRef.current = null;
+    }
     stopTalkHardware();
     if (transportKind === 'webrtc' && rtcDcRef.current?.readyState === 'open') {
       rtcDcRef.current.send(JSON.stringify({ type: 'session:leave' }));
@@ -1138,6 +1494,12 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     cleanupConnections();
     setToken(null);
     setTransportKind('disconnected');
+    setLinkHealth('connected');
+    setReconnectAttempt(0);
+    setReconnectMessage(null);
+    setPairBusy(false);
+    setPairStatusNote(null);
+    setPairError(null);
     setStatus(null);
     setFrameMeta(null);
     latestMetaRef.current = null;
@@ -1353,7 +1715,16 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     relativeTick,
     Boolean(status?.cameraRunning && (frameMeta?.detections.length ?? 0) > 0),
   );
-  const linkLabel = transportKind === 'webrtc' ? 'Direct Wi-Fi' : 'Wi-Fi Relay';
+  const linkLabel =
+    linkHealth === 'reconnecting'
+      ? !isBrowserOnline
+        ? 'Wi-Fi offline'
+        : 'Reconnecting…'
+      : linkHealth === 'disconnected'
+        ? 'Offline'
+        : transportKind === 'webrtc'
+          ? 'Direct Wi-Fi'
+          : 'Connecting…';
 
   const renderDisplayPopover = (darkSurface: boolean) => (
     <div
@@ -1606,27 +1977,50 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         {/* Subtle top-left parent-friendly live status HUD */}
         <div
           className={`fixed top-4 left-4 z-50 flex items-center gap-2 rounded-full bg-[#162035]/82 backdrop-blur-xl border border-white/15 px-4 py-2 text-xs text-white transition-opacity duration-200 ${
-            hudVisible || displayMenuOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            hudVisible || displayMenuOpen || linkHealth !== 'connected'
+              ? 'opacity-100'
+              : 'opacity-0 pointer-events-none'
           }`}
         >
           <span
             className={`w-2 h-2 rounded-full ${
-              nurseryActivity.tone === 'active'
-                ? 'bg-[#F4B860]'
-                : status?.cameraRunning
-                  ? 'bg-[#7AC4FF]'
-                  : 'bg-slate-400'
+              linkHealth === 'reconnecting'
+                ? 'bg-[#F4B860] animate-pulse'
+                : linkHealth === 'disconnected'
+                  ? 'bg-[#E06469]'
+                  : nurseryActivity.tone === 'active'
+                    ? 'bg-[#F4B860]'
+                    : status?.cameraRunning
+                      ? 'bg-[#7AC4FF]'
+                      : 'bg-slate-400'
             }`}
             aria-hidden="true"
           />
-          <span className="font-semibold">{nurseryActivity.label}</span>
-          {personSeenText && (
+          <span className="font-semibold">
+            {linkHealth === 'reconnecting'
+              ? 'Reconnecting…'
+              : linkHealth === 'disconnected'
+                ? 'Offline'
+                : nurseryActivity.label}
+          </span>
+          {linkHealth !== 'connected' && (
+            <button
+              type="button"
+              onClick={triggerManualReconnect}
+              disabled={pairBusy}
+              className="ml-1 px-2.5 py-0.5 rounded-full bg-[#49A0E8] hover:bg-[#368CD6] text-white font-semibold cursor-pointer disabled:opacity-60 flex items-center gap-1"
+            >
+              <RefreshCw className={`w-3 h-3 ${pairBusy ? 'animate-spin' : ''}`} />
+              <span>Reconnect</span>
+            </button>
+          )}
+          {linkHealth === 'connected' && personSeenText && (
             <>
               <span className="text-white/40" aria-hidden="true">·</span>
               <span className="text-white/80">{personSeenText}</span>
             </>
           )}
-          {showStreamStats && (
+          {linkHealth === 'connected' && showStreamStats && (
             <>
               <span className="text-white/40" aria-hidden="true">·</span>
               <span className="font-mono-tabular text-white/75">
@@ -1828,20 +2222,84 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               </span>
             )}
             <span className="flex items-center gap-1.5">
-              {status?.cameraRunning ? (
-                <span className="relative flex w-2 h-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#49A0E8] opacity-75" />
-                  <span className="relative inline-flex rounded-full w-2 h-2 bg-[#49A0E8]" />
-                </span>
+              {linkHealth === 'reconnecting' ? (
+                <>
+                  <span className="relative flex w-2 h-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#E58A3C] opacity-75" />
+                    <span className="relative inline-flex rounded-full w-2 h-2 bg-[#E58A3C]" />
+                  </span>
+                  <span className="text-[#9A531C] font-bold">RECONNECTING</span>
+                </>
+              ) : linkHealth === 'disconnected' ? (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-[#E06469]" />
+                  <span className="text-[#9C2F35] font-bold">OFFLINE</span>
+                </>
+              ) : status?.cameraRunning ? (
+                <>
+                  <span className="relative flex w-2 h-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#49A0E8] opacity-75" />
+                    <span className="relative inline-flex rounded-full w-2 h-2 bg-[#49A0E8]" />
+                  </span>
+                  <span className="text-[#1B639E] font-bold">LIVE</span>
+                </>
               ) : (
-                <span className="w-2 h-2 rounded-full bg-[#7586A3]" />
+                <>
+                  <span className="w-2 h-2 rounded-full bg-[#7586A3]" />
+                  <span className="text-[#7586A3]">STANDBY</span>
+                </>
               )}
-              <span className={status?.cameraRunning ? 'text-[#1B639E] font-bold' : 'text-[#7586A3]'}>
-                {status?.cameraRunning ? 'LIVE' : 'STANDBY'}
-              </span>
             </span>
           </div>
         </div>
+
+        {(linkHealth !== 'connected' || !isBrowserOnline) && (
+          <div
+            role="status"
+            data-testid="viewer-reconnect-banner"
+            className={`rounded-3xl border px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+              linkHealth === 'disconnected'
+                ? 'border-[#F5C5C7] bg-[#FFF2F2] text-[#9C2F35]'
+                : 'border-[#F5D3BA] bg-[#FFF1E6] text-[#7A4414]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              {linkHealth === 'disconnected' || !isBrowserOnline ? (
+                <WifiOff className="w-4 h-4 shrink-0" />
+              ) : (
+                <Wifi className="w-4 h-4 shrink-0 animate-pulse" />
+              )}
+              <span className="font-semibold">
+                {reconnectMessage ||
+                  (!isBrowserOnline
+                    ? 'Wi-Fi offline — will reconnect automatically when back online.'
+                    : reconnectAttempt > 0
+                      ? `Reconnecting to monitor (attempt ${reconnectAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS})…`
+                      : 'Connection interrupted — restoring link…')}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={triggerManualReconnect}
+                disabled={pairBusy}
+                className="min-h-[38px] px-4 rounded-full bg-[#49A0E8] hover:bg-[#368CD6] text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${pairBusy ? 'animate-spin' : ''}`} />
+                <span>{pairBusy ? 'Reconnecting…' : 'Reconnect'}</span>
+              </button>
+              {linkHealth === 'disconnected' && (
+                <button
+                  type="button"
+                  onClick={handleDisconnect}
+                  className="min-h-[38px] px-4 rounded-full bg-white border border-[#DCEAF8] hover:bg-[#F3F8FF] text-[#1D2B44] font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  New code
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {activeAlert && (
           <div
@@ -2085,14 +2543,31 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             <span>{torchBusy ? 'Updating…' : status?.torchOn ? 'Light on' : 'Flashlight'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleDisconnect}
-            className="ml-auto min-h-[46px] px-4 py-2.5 rounded-full bg-white border border-[#D5E6F8] hover:bg-[#FFF2F2] hover:text-[#9C2F35] hover:border-[#F5C5C7] text-xs font-semibold text-[#1D2B44] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Disconnect</span>
-          </button>
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={triggerManualReconnect}
+              disabled={pairBusy}
+              title="Reconnect peer-to-peer link"
+              className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-60 ${
+                linkHealth !== 'connected'
+                  ? 'bg-[#E5F3FF] border-[#BBE0FC] text-[#184C78] hover:bg-[#D5EBFF]'
+                  : 'bg-white border-[#D5E6F8] hover:bg-[#F3F8FF] text-[#1D2B44]'
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${pairBusy ? 'animate-spin' : ''}`} />
+              <span>{pairBusy ? 'Reconnecting…' : 'Reconnect'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDisconnect}
+              className="min-h-[46px] px-4 py-2.5 rounded-full bg-white border border-[#D5E6F8] hover:bg-[#FFF2F2] hover:text-[#9C2F35] hover:border-[#F5C5C7] text-xs font-semibold text-[#1D2B44] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Disconnect</span>
+            </button>
+          </div>
         </div>
 
         {(streamError || talkError) && (
@@ -2222,13 +2697,15 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               </div>
               <p className="text-[11px] text-[#566885]">
                 {!canListenAudio
-                  ? transportKind === 'relay'
-                    ? 'Wi-Fi relay'
-                    : !status?.cameraRunning
-                      ? 'Camera in standby'
-                      : status?.settings.audioEnabled === false
-                        ? 'Audio off on monitor'
-                        : 'No microphone'
+                  ? linkHealth === 'reconnecting'
+                    ? 'Reconnecting link'
+                    : linkHealth === 'disconnected'
+                      ? 'Link offline'
+                      : !status?.cameraRunning
+                        ? 'Camera in standby'
+                        : status?.settings.audioEnabled === false
+                          ? 'Audio off on monitor'
+                          : 'No microphone'
                   : audioMuted
                     ? 'Muted · tap to listen'
                     : 'Live · tap to mute'}
@@ -2335,7 +2812,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 : talking
                   ? 'Speaking live'
                   : !canPushToTalk
-                    ? 'Relay only'
+                    ? linkHealth === 'reconnecting'
+                      ? 'Reconnecting'
+                      : linkHealth === 'disconnected'
+                        ? 'Offline'
+                        : 'Connecting'
                     : 'Tap to talk'}
             </p>
             <div className="space-y-1.5">
@@ -2348,7 +2829,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               </div>
               <p className="text-[11px] text-[#566885]">
                 {!canPushToTalk
-                  ? 'Direct link required'
+                  ? linkHealth === 'reconnecting'
+                    ? 'Waiting for Wi-Fi link'
+                    : linkHealth === 'disconnected'
+                      ? 'Tap Reconnect to restore'
+                      : 'Waiting for audio channel'
                   : talking
                     ? 'Mic active · tap to stop'
                     : 'Tap to speak to baby'}

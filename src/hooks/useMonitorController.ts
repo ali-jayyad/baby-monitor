@@ -231,7 +231,9 @@ export function useMonitorController(): MonitorController {
   );
   const [pairingError, setPairingError] = useState<string | null>(null);
   const [signalConnected, setSignalConnected] = useState(false);
+  const [signalRefreshTick, setSignalRefreshTick] = useState(0);
   const [viewerTalking, setViewerTalking] = useState(false);
+  const lastSyncedCodeRef = useRef<string>(pairingState.code);
 
   const monitorIdRef = useRef<string>(createSignalId('mon'));
   const activeRoomCodeRef = useRef<string | null>(null);
@@ -688,46 +690,60 @@ export function useMonitorController(): MonitorController {
     peer.talking = false;
   }, []);
 
-  const closeAllRtcPeers = useCallback(() => {
-    for (const peer of rtcPeersRef.current.values()) {
-      if (peer.handshakeTimer !== null) {
-        window.clearTimeout(peer.handshakeTimer);
+  const closeAllRtcPeers = useCallback(
+    (notifyRevoke = false) => {
+      for (const peer of rtcPeersRef.current.values()) {
+        if (peer.handshakeTimer !== null) {
+          window.clearTimeout(peer.handshakeTimer);
+        }
+        if (peer.cleanupTimer !== null) {
+          window.clearTimeout(peer.cleanupTimer);
+        }
+        removePeerTalkTrack(peer);
+        peer.unsubSignal?.();
+        try {
+          if (notifyRevoke && peer.ctrlDc?.readyState === 'open') {
+            peer.ctrlDc.send(
+              JSON.stringify({
+                type: 'session:revoked',
+                reason: 'Monitor stopped or ended this viewer session.',
+              }),
+            );
+          }
+          peer.metaDc?.close();
+          peer.ctrlDc?.close();
+          peer.pc.close();
+        } catch {
+          // ignore
+        }
       }
-      if (peer.cleanupTimer !== null) {
-        window.clearTimeout(peer.cleanupTimer);
-      }
-      removePeerTalkTrack(peer);
-      peer.unsubSignal?.();
-      try {
-        peer.metaDc?.close();
-        peer.ctrlDc?.close();
-        peer.pc.close();
-      } catch {
-        // ignore
-      }
-    }
-    rtcPeersRef.current.clear();
-    peerIdToSessionRef.current.clear();
-    syncTalkAudioOutput();
-    syncViewerTalkingState();
-  }, [removePeerTalkTrack, syncTalkAudioOutput, syncViewerTalkingState]);
+      rtcPeersRef.current.clear();
+      peerIdToSessionRef.current.clear();
+      syncTalkAudioOutput();
+      syncViewerTalkingState();
+    },
+    [removePeerTalkTrack, syncTalkAudioOutput, syncViewerTalkingState],
+  );
 
-  const revokeAllCompanions = useCallback(() => {
-    const roomsToCheck = new Set<string>();
-    for (const peer of rtcPeersRef.current.values()) {
-      roomsToCheck.add(peer.roomCode);
-      void deleteSignalPeerDoc(peer.roomCode, peer.peerId);
-    }
-    pairingManagerRef.current.revokeAll();
-    closeAllRtcPeers();
-    for (const roomCode of roomsToCheck) {
-      closeRoomIfRotatedAndIdle(roomCode);
-    }
-    syncPairingSnapshot();
-  }, [closeAllRtcPeers, closeRoomIfRotatedAndIdle, syncPairingSnapshot]);
+  const revokeAllCompanions = useCallback(
+    (notifyRevoke = true) => {
+      const roomsToCheck = new Set<string>();
+      for (const peer of rtcPeersRef.current.values()) {
+        roomsToCheck.add(peer.roomCode);
+        void deleteSignalPeerDoc(peer.roomCode, peer.peerId);
+      }
+      pairingManagerRef.current.revokeAll();
+      closeAllRtcPeers(notifyRevoke);
+      for (const roomCode of roomsToCheck) {
+        closeRoomIfRotatedAndIdle(roomCode);
+      }
+      syncPairingSnapshot();
+    },
+    [closeAllRtcPeers, closeRoomIfRotatedAndIdle, syncPairingSnapshot],
+  );
 
   const revokeCompanion = useCallback(
-    (sessionId: string) => {
+    (sessionId: string, notifyRevoke = true) => {
       pairingManagerRef.current.revokeById(sessionId);
       const rtc = rtcPeersRef.current.get(sessionId);
       if (rtc) {
@@ -742,6 +758,14 @@ export function useMonitorController(): MonitorController {
         void deleteSignalPeerDoc(rtc.roomCode, rtc.peerId);
         peerIdToSessionRef.current.delete(rtc.peerId);
         try {
+          if (notifyRevoke && rtc.ctrlDc?.readyState === 'open') {
+            rtc.ctrlDc.send(
+              JSON.stringify({
+                type: 'session:revoked',
+                reason: 'Monitor ended this viewer session.',
+              }),
+            );
+          }
           rtc.metaDc?.close();
           rtc.ctrlDc?.close();
           rtc.pc.close();
@@ -772,6 +796,15 @@ export function useMonitorController(): MonitorController {
   const handleIncomingViewerJoin = useCallback(
     async (roomCode: string, peerDoc: SignalPeerDoc) => {
       const peerId = peerDoc.peerId;
+      // Prune any dead/failed WebRTC peer entries before checking session cap
+      for (const [staleId, staleEntry] of Array.from(rtcPeersRef.current.entries())) {
+        const pcState = staleEntry.pc.connectionState;
+        const iceState = staleEntry.pc.iceConnectionState;
+        if (pcState === 'failed' || pcState === 'closed' || iceState === 'failed') {
+          revokeCompanion(staleId, false);
+        }
+      }
+
       const res = pairingManagerRef.current.attemptPair(
         roomCode,
         peerDoc.peerLabel || 'Wi-Fi Companion',
@@ -847,7 +880,7 @@ export function useMonitorController(): MonitorController {
 
       entry.handshakeTimer = window.setTimeout(() => {
         if (ctrlDc.readyState !== 'open') {
-          revokeCompanion(sessionId);
+          revokeCompanion(sessionId, false);
         }
       }, 30_000);
 
@@ -856,6 +889,14 @@ export function useMonitorController(): MonitorController {
         trackEvt.track.enabled = true;
         entry.talkTrack = trackEvt.track;
         syncTalkAudioOutput();
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          if (rtcPeersRef.current.has(sessionId)) {
+            revokeCompanion(sessionId, false);
+          }
+        }
       };
 
       pc.onicecandidate = (iceEvt) => {
@@ -899,6 +940,12 @@ export function useMonitorController(): MonitorController {
           });
         }, 2500);
         ctrlDc.send(JSON.stringify({ type: 'status', payload: statusSnapshotRef.current }));
+        ctrlDc.send(
+          JSON.stringify({
+            type: 'reconnect:code',
+            code: pairingManagerRef.current.getSnapshot().code,
+          }),
+        );
       };
 
       ctrlDc.onmessage = (dcEvt) => {
@@ -1153,28 +1200,54 @@ export function useMonitorController(): MonitorController {
         if (!disposed) setSignalConnected(res.ok);
       });
     };
+    const onOnline = () => {
+      if (disposed) return;
+      setSignalRefreshTick((n) => n + 1);
+    };
+    const onOffline = () => {
+      if (!disposed) setSignalConnected(false);
+    };
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
 
     return () => {
       disposed = true;
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       unsubPeers?.();
     };
   }, [
     pairingState.code,
     pairingState.codeExpiresAt,
+    signalRefreshTick,
     handleIncomingViewerJoin,
     hasPendingHandshakeOnRoom,
     syncPairingSnapshot,
   ]);
 
+  // Broadcast rotated/refreshed pairing code to connected viewers so auto-reconnect stays current
+  useEffect(() => {
+    lastSyncedCodeRef.current = pairingState.code;
+    const msg = JSON.stringify({ type: 'reconnect:code', code: pairingState.code });
+    for (const peer of rtcPeersRef.current.values()) {
+      if (peer.ctrlDc && peer.ctrlDc.readyState === 'open') {
+        try {
+          peer.ctrlDc.send(msg);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [pairingState.code]);
+
   // Periodically sync expiry state (5-min code expiry) & close room on unmount / tab close
   useEffect(() => {
     const expiryTimer = window.setInterval(() => {
-      const before = pairingManagerRef.current.getSnapshot().code;
       const snap = pairingManagerRef.current.getSnapshot();
-      if (snap.code !== before) {
+      if (snap.code !== lastSyncedCodeRef.current) {
         syncPairingSnapshot();
       }
     }, 15_000);
