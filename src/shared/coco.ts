@@ -160,6 +160,136 @@ export function clampSensitivity(value: number): number {
   return Math.min(1, Math.max(0.1, Math.round(value * 100) / 100));
 }
 
+export interface MonitorBatteryStatus {
+  supported: boolean;
+  level: number; // 0..100 integer percentage
+  charging: boolean;
+  updatedAt: number;
+}
+
+export type LullabyTrackId = 'white_noise' | 'rain' | 'shushing' | 'lullaby';
+
+export interface LullabyTrackInfo {
+  id: LullabyTrackId;
+  label: string;
+  subtitle: string;
+}
+
+export const LULLABY_TRACKS: readonly LullabyTrackInfo[] = [
+  { id: 'white_noise', label: 'White noise', subtitle: 'Soft fan hum' },
+  { id: 'rain', label: 'Warm rain', subtitle: 'Gentle rainfall' },
+  { id: 'shushing', label: 'Shushing', subtitle: 'Steady hush' },
+  { id: 'lullaby', label: 'Lullaby', subtitle: 'Music box' },
+];
+
+export interface LullabyState {
+  playing: boolean;
+  track: LullabyTrackId;
+  volume: number; // 0.05..1
+  timerMinutes: number | null;
+  endsAt: number | null;
+}
+
+export const DEFAULT_LULLABY_STATE: LullabyState = {
+  playing: false,
+  track: 'white_noise',
+  volume: 0.45,
+  timerMinutes: 30,
+  endsAt: null,
+};
+
+export function clampLullabyVolume(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_LULLABY_STATE.volume;
+  return Math.min(1, Math.max(0.05, Math.round(value * 100) / 100));
+}
+
+export function sanitizeLullabyCommand(
+  cmd: unknown,
+  prev: LullabyState,
+  nowMs: number = Date.now(),
+): LullabyState {
+  if (!cmd || typeof cmd !== 'object') return prev;
+  const raw = cmd as Partial<LullabyState>;
+
+  const validTrack =
+    raw.track === 'white_noise' ||
+    raw.track === 'rain' ||
+    raw.track === 'shushing' ||
+    raw.track === 'lullaby'
+      ? raw.track
+      : prev.track;
+
+  const playing = typeof raw.playing === 'boolean' ? raw.playing : prev.playing;
+  const volume =
+    typeof raw.volume === 'number' ? clampLullabyVolume(raw.volume) : prev.volume;
+
+  let timerMinutes = prev.timerMinutes;
+  if (raw.timerMinutes === null) {
+    timerMinutes = null;
+  } else if (
+    typeof raw.timerMinutes === 'number' &&
+    Number.isFinite(raw.timerMinutes) &&
+    raw.timerMinutes >= 1 &&
+    raw.timerMinutes <= 240
+  ) {
+    timerMinutes = Math.round(raw.timerMinutes);
+  }
+
+  let endsAt: number | null = null;
+  if (playing) {
+    if (timerMinutes !== null) {
+      const shouldResetTimer =
+        !prev.playing || raw.timerMinutes !== undefined || prev.endsAt === null;
+      endsAt = shouldResetTimer ? nowMs + timerMinutes * 60_000 : prev.endsAt;
+    } else {
+      endsAt = null;
+    }
+  }
+
+  return {
+    playing,
+    track: validTrack,
+    volume,
+    timerMinutes,
+    endsAt,
+  };
+}
+
+export function sanitizeRemoteSettingsPatch(patch: unknown): Partial<MonitorSettings> {
+  if (!patch || typeof patch !== 'object') return {};
+  const raw = patch as Record<string, unknown>;
+  const clean: Partial<MonitorSettings> = {};
+
+  if (typeof raw.detectionEnabled === 'boolean') {
+    clean.detectionEnabled = raw.detectionEnabled;
+  }
+  if (typeof raw.motionHeatmapEnabled === 'boolean') {
+    clean.motionHeatmapEnabled = raw.motionHeatmapEnabled;
+  }
+  if (typeof raw.motionSensitivity === 'number') {
+    clean.motionSensitivity = clampSensitivity(raw.motionSensitivity);
+  }
+  if (typeof raw.audioEnabled === 'boolean') {
+    clean.audioEnabled = raw.audioEnabled;
+  }
+  if (typeof raw.minConfidence === 'number') {
+    clean.minConfidence = clampConfidence(raw.minConfidence);
+  }
+  if (raw.overlayMode === 'smooth' || raw.overlayMode === 'exact') {
+    clean.overlayMode = raw.overlayMode;
+  }
+  if (raw.resolution === 'low' || raw.resolution === 'medium' || raw.resolution === 'high') {
+    clean.resolution = raw.resolution;
+  }
+  if (raw.frameRateMode === 'auto' || raw.frameRateMode === 'fixed30') {
+    clean.frameRateMode = raw.frameRateMode;
+  }
+  if (raw.cameraFacing === 'environment' || raw.cameraFacing === 'user') {
+    clean.cameraFacing = raw.cameraFacing;
+  }
+  return clean;
+}
+
 export interface FrameMetadata {
   frameTimestamp: number;
   detectionTimestamp: number | null;
@@ -197,6 +327,8 @@ export interface MonitorStatusSnapshot {
   soundLevel?: number;
   lastFrameTimestamp: number | null;
   settings: MonitorSettings;
+  battery?: MonitorBatteryStatus | null;
+  lullaby?: LullabyState;
   transports: string[];
 }
 

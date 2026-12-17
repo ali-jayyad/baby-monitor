@@ -1,6 +1,17 @@
-import type { FilteredDetectionBox, MotionHeatmapGrid } from './coco';
+import type { FilteredDetectionBox, MonitorBatteryStatus, MotionHeatmapGrid } from './coco';
 
-export type NurseryEventKind = 'motion' | 'sound' | 'person';
+export type NurseryEventKind = 'motion' | 'sound' | 'person' | 'battery';
+
+export interface AlertClipFrame {
+  timestamp: number;
+  url: string;
+}
+
+export interface AlertClipData {
+  frames: AlertClipFrame[];
+  posterUrl: string;
+  durationMs: number;
+}
 
 export interface NurseryEvent {
   id: string;
@@ -8,6 +19,7 @@ export interface NurseryEvent {
   label: string;
   valueText: string;
   timestamp: number;
+  clip?: AlertClipData | null;
 }
 
 export interface AlertEvaluationInput {
@@ -255,3 +267,48 @@ export function formatRelativeSeenTime(
   return `Person detected ${hours}h ago`;
 }
 
+/**
+ * Evaluates monitor phone battery status for unplugged transitions or low battery warnings.
+ */
+export function evaluateBatteryAlert(
+  battery: MonitorBatteryStatus | null | undefined,
+  prevBattery: MonitorBatteryStatus | null | undefined,
+  lastBatteryAlertMs: number,
+  nowMs: number,
+  cooldownMs: number = 300_000,
+): NurseryEvent | null {
+  if (!battery || !battery.supported || battery.charging) {
+    return null;
+  }
+
+  const level = Math.max(0, Math.min(100, Math.round(battery.level)));
+  const wasCharging = Boolean(prevBattery?.supported && prevBattery.charging);
+  const crossedLowThreshold =
+    level <= 20 &&
+    (prevBattery === null ||
+      prevBattery === undefined ||
+      prevBattery.level > 20 ||
+      (level <= 10 && prevBattery.level > 10));
+
+  if (wasCharging) {
+    return {
+      id: `battery-unplugged-${nowMs}`,
+      kind: 'battery',
+      label: level <= 20 ? 'Monitor unplugged & low battery' : 'Monitor charger unplugged',
+      valueText: `${level}% battery`,
+      timestamp: nowMs,
+    };
+  }
+
+  if (level <= 20 && (crossedLowThreshold || nowMs - lastBatteryAlertMs >= cooldownMs)) {
+    return {
+      id: `battery-low-${nowMs}`,
+      kind: 'battery',
+      label: level <= 10 ? 'Monitor battery critical' : 'Monitor battery low',
+      valueText: `${level}% remaining`,
+      timestamp: nowMs,
+    };
+  }
+
+  return null;
+}

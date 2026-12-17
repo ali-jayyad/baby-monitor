@@ -31,29 +31,24 @@ Local Nest turns any spare phone, tablet, or laptop into a private nursery camer
 
 ---
 
-## Security & Privacy Architecture
+## Security & Privacy Guarantee for Parents
 
-Local Nest is designed so **your camera feed never touches a cloud server**:
+Local Nest is built from the ground up with a **"Zero-Cloud Video, Zero-Subscription, Maximum Privacy"** security architecture. We know that privacy is paramount when monitoring your child, which is why Local Nest guarantees:
 
-### 1. Direct End-to-End Encrypted Media (No Cloud Video)
-- **Local inference only:** Camera frames stay inside the Monitor device's browser memory for YOLO26n detection and motion heat-map calculation.
-- **DTLS-SRTP WebRTC streams:** Video, audio, flashlight control commands, and telemetry travel peer-to-peer between your Monitor and Viewer browsers using mandatory WebRTC encryption (**DTLS** for data/keys and **SRTP** for media).
-- **No media on servers:** Snapshots are saved directly to your viewing device; no video frames, audio clips, or images are uploaded to Firebase or any backend.
-
-### 2. Ephemeral, Strictly Locked Signaling (`firestore.rules`)
-- When pairing over Firebase Firestore, **only** temporary WebRTC handshake metadata (SDP offer/answer and ICE network candidates) passes through `/signalRooms/{code}/peers/{peerId}`.
-- **Auto-deleted after P2P connects:** As soon as the direct WebRTC connection opens (or if pairing times out, fails, rotates, or disconnects), Local Nest automatically deletes the temporary peer and rotated room documents from Firestore so nothing stays stored unnecessarily.
-- **No room scanning (`allow list: if false`):** Clients cannot list or enumerate `/signalRooms`, so attackers cannot query for active 6-digit codes.
-- **Strict schema & state machine:** `firestore.rules` enforces exact field allowlists (`hasOnly`), bounded payload sizes (`<= 32 KB` SDP, `<= 30` ICE candidates, `<= 80` char device labels), server-verified timestamps (`request.time`), and a forward-only handshake state machine (`joining → offered → answered → connected`). Closed or rejected peer entries cannot be reopened or modified.
-
-### 3. Pairing Safeguards (`src/shared/pairing.ts`)
-- **CSPRNG codes & rotation:** Pairing codes are generated with `crypto.getRandomValues`, compared in constant time, expire after **5 minutes**, and rotate automatically after a successful pair.
-- **Rate limiting & caps:** Pairing attempts are rate-limited to **10 attempts/minute**, each Monitor allows at most **4 simultaneous viewers**, and sessions expire after **8 hours**.
-- **Instant revocation:** From the Monitor screen, you can view connected viewers and revoke access immediately at any time.
-
-### Important Security Notes
-- Anyone who sees or receives your active 6-digit code or QR code within its **5-minute** validity window can request to connect—keep the Monitor screen private and revoke any unfamiliar viewer if needed.
-- On static hosts like GitHub Pages, only Firebase Firestore signaling + direct P2P WebRTC are active (the optional `/ws/signal` Node WebSocket relay in `server.ts` is not used on static hosting).
+1. **Your Video & Audio Never Leave Your Devices:** 
+   - All AI person detection, motion heat mapping, and audio metering run **100% locally** on the camera (Monitor) device using on-device WebGPU / WASM (`YOLO26n`).
+   - No video frames, audio recordings, or snapshots are ever uploaded to cloud servers, third-party storage, or databases.
+2. **Encrypted Direct Peer-to-Peer Connection:**
+   - Once paired, your live video and audio stream **directly** between the nursery phone and viewer device via WebRTC.
+   - All streams and remote commands are secured with **military-grade DTLS-SRTP end-to-end encryption**.
+3. **Ephemeral Pairing & Automatic Cleanup:**
+   - Connection pairing uses short-lived, cryptographically secure 6-digit codes generated via `crypto.getRandomValues()` that expire after **5 minutes**.
+   - Temporary signaling metadata in Firebase is automatically and permanently deleted the moment your direct P2P connection establishes.
+4. **Strict Firestore Security Rules (`firestore.rules`):**
+   - **No Room Enumeration:** Attackers cannot list or scan active pairing codes (`allow list: if false`).
+   - **State Machine Protection:** Signaling handshakes follow a strict, unbypassable state machine (`joining → offered → answered → connected`) with strict payload size limits and type validation.
+5. **Instant Remote Revocation:**
+   - You maintain absolute control from the Monitor screen: you can view active paired devices and revoke access or disconnect any viewer instantly with a single tap.
 
 ---
 

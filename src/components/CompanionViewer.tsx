@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  BatteryCharging,
+  BatteryLow,
+  BatteryMedium,
   Bell,
   BellOff,
   Camera,
@@ -13,7 +16,9 @@ import {
   Maximize2,
   Mic,
   Minimize2,
+  Music,
   Pentagon,
+  Play,
   QrCode,
   RefreshCw,
   Scan,
@@ -30,12 +35,17 @@ import {
   Gauge,
 } from 'lucide-react';
 import {
+  DEFAULT_LULLABY_STATE,
+  LULLABY_TRACKS,
   decodeFrameEnvelope,
   type FrameMetadata,
+  type LullabyState,
+  type MonitorSettings,
   type MonitorStatusSnapshot,
 } from '../shared/coco';
 import {
   computeRoiMotionLevel,
+  evaluateBatteryAlert,
   evaluateNurseryAlert,
   filterDetectionsByRoi,
   formatClockTime,
@@ -44,6 +54,7 @@ import {
   summarizeNurseryActivity,
   type NurseryEvent,
 } from '../shared/alerts';
+import { RollingFrameBuffer } from '../shared/clips';
 import {
   ICE_DISCONNECT_GRACE_MS,
   MAX_AUTO_RECONNECT_ATTEMPTS,
@@ -67,6 +78,8 @@ import {
   writeViewerAnswer,
 } from '../services/firebaseSignaling';
 import { CanvasPreview, type LiveOverlayState } from './CanvasPreview';
+import { AlertClipModal } from './AlertClipModal';
+import { LullabyControlModal, RemoteMonitorModal } from './ViewerRemoteModals';
 import { withAppBase } from '../shared/basePath';
 
 interface CompanionViewerProps {
@@ -182,8 +195,47 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const talkStreamRef = useRef<MediaStream | null>(null);
   const talkWantedRef = useRef(false);
   const talkStartingRef = useRef(false);
+  const [lullabyModalOpen, setLullabyModalOpen] = useState(false);
+  const [lullabyBusy, setLullabyBusy] = useState(false);
+  const [lullabyError, setLullabyError] = useState<string | null>(null);
+  const lullabyInFlightRef = useRef(false);
+  const pendingLullabyCmdRef = useRef<Partial<LullabyState> | null>(null);
+  const [remoteMonitorOpen, setRemoteMonitorOpen] = useState(false);
+  const [remoteSettingsBusy, setRemoteSettingsBusy] = useState(false);
+  const [remoteSettingsError, setRemoteSettingsError] = useState<string | null>(null);
+  const remoteSettingsInFlightRef = useRef(false);
+  const pendingRemotePatchRef = useRef<Partial<MonitorSettings> | null>(null);
+  const [selectedClipEvent, setSelectedClipEvent] = useState<NurseryEvent | null>(null);
+
+  const frameCaptureRef = useRef<(() => Promise<Blob | null>) | null>(null);
+  const clipBufferRef = useRef<RollingFrameBuffer>(
+    new RollingFrameBuffer({ maxFrames: 42, maxAgeMs: 12_000 }),
+  );
+  const clipFinalizeTimersRef = useRef<Set<number>>(new Set());
+  const activityLogRef = useRef<NurseryEvent[]>([]);
+  const prevBatteryRef = useRef<MonitorStatusSnapshot['battery']>(null);
+  const lastBatteryAlertMsRef = useRef(0);
+
   const pendingTorchResolvers = useRef<
     Map<string, { resolve: (s: MonitorStatusSnapshot) => void; reject: (e: Error) => void }>
+  >(new Map());
+  const pendingSettingsResolvers = useRef<
+    Map<
+      string,
+      {
+        resolve: (res: { status: MonitorStatusSnapshot; error?: string }) => void;
+        reject: (e: Error) => void;
+      }
+    >
+  >(new Map());
+  const pendingLullabyResolvers = useRef<
+    Map<
+      string,
+      {
+        resolve: (res: { status: MonitorStatusSnapshot; error?: string }) => void;
+        reject: (e: Error) => void;
+      }
+    >
   >(new Map());
   const pendingRtcAnswerResolvers = useRef<
     Map<string, { resolve: (sdp: string) => void; reject: (e: Error) => void }>
@@ -248,6 +300,38 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     }
   }, []);
 
+  const commitActivityLog = useCallback(
+    (computeNext: (prev: NurseryEvent[]) => NurseryEvent[]) => {
+      const prev = activityLogRef.current;
+      const next = computeNext(prev);
+      activityLogRef.current = next;
+      setActivityLog(next);
+      const nextById = new Map(next.map((item) => [item.id, item]));
+      for (const oldItem of prev) {
+        const replacement = nextById.get(oldItem.id);
+        if (oldItem.clip && (!replacement || replacement.clip !== oldItem.clip)) {
+          clipBufferRef.current.releaseClip(oldItem.clip);
+        }
+      }
+    },
+    [],
+  );
+
+  const clearSavedClipsOnly = useCallback(() => {
+    for (const tid of clipFinalizeTimersRef.current) {
+      window.clearTimeout(tid);
+    }
+    clipFinalizeTimersRef.current.clear();
+    for (const item of activityLogRef.current) {
+      if (item.clip) {
+        clipBufferRef.current.releaseClip(item.clip);
+      }
+    }
+    activityLogRef.current = [];
+    setActivityLog([]);
+    setSelectedClipEvent(null);
+  }, []);
+
   const cleanupConnections = useCallback(() => {
     pcGenRef.current += 1;
     if (iceDisconnectTimerRef.current !== null) {
@@ -255,6 +339,22 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       iceDisconnectTimerRef.current = null;
     }
     stopTalkHardware();
+    for (const pending of pendingTorchResolvers.current.values()) {
+      pending.reject(new Error('Connection closed.'));
+    }
+    pendingTorchResolvers.current.clear();
+    for (const pending of pendingSettingsResolvers.current.values()) {
+      pending.reject(new Error('Connection closed.'));
+    }
+    pendingSettingsResolvers.current.clear();
+    pendingRemotePatchRef.current = null;
+    remoteSettingsInFlightRef.current = false;
+    for (const pending of pendingLullabyResolvers.current.values()) {
+      pending.reject(new Error('Connection closed.'));
+    }
+    pendingLullabyResolvers.current.clear();
+    pendingLullabyCmdRef.current = null;
+    lullabyInFlightRef.current = false;
     for (const pending of pendingRtcAnswerResolvers.current.values()) {
       pending.reject(new Error('Connection closed.'));
     }
@@ -279,10 +379,21 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   }, [stopTalkHardware]);
 
   useEffect(() => {
+    const clipBuffer = clipBufferRef.current;
+    const finalizeTimers = clipFinalizeTimersRef.current;
     return () => {
       if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
       if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
       if (iceDisconnectTimerRef.current !== null) window.clearTimeout(iceDisconnectTimerRef.current);
+      for (const tid of finalizeTimers) {
+        window.clearTimeout(tid);
+      }
+      finalizeTimers.clear();
+      for (const item of activityLogRef.current) {
+        if (item.clip) clipBuffer.releaseClip(item.clip);
+      }
+      activityLogRef.current = [];
+      clipBuffer.clearAll();
       currentBitmapRef.current?.close();
       cleanupConnections();
     };
@@ -358,7 +469,89 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     return () => window.clearInterval(id);
   }, [token, lastPersonSeenAt]);
 
-  // Evaluate nursery sound/motion/person alerts & build lightweight recent timeline
+  const playAlertChime = useCallback(() => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, now);
+      osc.frequency.setValueAtTime(880, now + 0.14);
+      gain.gain.setValueAtTime(0.06, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.36);
+      window.setTimeout(() => void ctx.close().catch(() => {}), 500);
+    } catch {
+      // ignore audio chime error
+    }
+  }, []);
+
+  // Rolling circular frame buffer for 10-12s lookback clips on alerts
+  useEffect(() => {
+    if (!token || !status?.cameraRunning || linkHealth !== 'connected') return;
+    let cancelled = false;
+    let sampling = false;
+
+    const sampleFrame = async () => {
+      if (cancelled || sampling || !frameCaptureRef.current) return;
+      sampling = true;
+      try {
+        const blob = await frameCaptureRef.current();
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        clipBufferRef.current.pushFrame({
+          timestamp: Date.now(),
+          url,
+        });
+      } catch {
+        // ignore transient frame read errors
+      } finally {
+        sampling = false;
+      }
+    };
+
+    void sampleFrame();
+    const id = window.setInterval(() => {
+      void sampleFrame();
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [token, status?.cameraRunning, linkHealth]);
+
+  // Monitor battery & charging alerts (unplugged or <=20% battery)
+  useEffect(() => {
+    if (!token || !status?.battery) return;
+    const now = Date.now();
+    const evt = evaluateBatteryAlert(
+      status.battery,
+      prevBatteryRef.current,
+      lastBatteryAlertMsRef.current,
+      now,
+    );
+    prevBatteryRef.current = status.battery;
+    if (!evt) return;
+
+    lastBatteryAlertMsRef.current = evt.timestamp;
+    commitActivityLog((prev) => [evt, ...prev].slice(0, 8));
+    setActiveAlert(evt);
+    playAlertChime();
+  }, [token, status?.battery, commitActivityLog, playAlertChime]);
+
+  // Evaluate nursery sound/motion/person alerts & attach pre/post lookback clips
   useEffect(() => {
     if (!token || !status?.cameraRunning || !frameMeta) return;
 
@@ -388,35 +581,46 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     if (!evt) return;
 
     lastEventLoggedAtRef.current = evt.timestamp;
-    setActivityLog((prev) => [evt, ...prev].slice(0, 5));
+    const preClip = clipBufferRef.current.extractClip(evt.timestamp - 8000, evt.timestamp);
+    const initialEvt: NurseryEvent = { ...evt, clip: preClip };
+    commitActivityLog((prev) => [initialEvt, ...prev].slice(0, 8));
+
+    const postTimer = window.setTimeout(() => {
+      clipFinalizeTimersRef.current.delete(postTimer);
+      if (!tokenRef.current) return;
+      const fullClip = clipBufferRef.current.extractClip(
+        evt.timestamp - 8000,
+        evt.timestamp + 3500,
+      );
+      if (!fullClip) return;
+      const existsInLog = activityLogRef.current.some((item) => item.id === evt.id);
+      if (!existsInLog) {
+        clipBufferRef.current.releaseClip(fullClip);
+        return;
+      }
+      commitActivityLog((prev) =>
+        prev.map((item) => (item.id === evt.id ? { ...item, clip: fullClip } : item)),
+      );
+      setSelectedClipEvent((sel) =>
+        sel && sel.id === evt.id ? { ...sel, clip: fullClip } : sel,
+      );
+    }, 3500);
+    clipFinalizeTimersRef.current.add(postTimer);
 
     if (alertsEnabled) {
-      setActiveAlert(evt);
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (AudioCtx) {
-          const ctx = new AudioCtx();
-          const now = ctx.currentTime;
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(660, now);
-          osc.frequency.setValueAtTime(880, now + 0.14);
-          gain.gain.setValueAtTime(0.06, now);
-          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(now);
-          osc.stop(now + 0.36);
-          window.setTimeout(() => void ctx.close().catch(() => {}), 500);
-        }
-      } catch {
-        // ignore audio chime error
-      }
+      setActiveAlert(initialEvt);
+      playAlertChime();
     }
-  }, [token, status?.cameraRunning, frameMeta, alertsEnabled, roiModeEnabled, roiPolygons]);
+  }, [
+    token,
+    status?.cameraRunning,
+    frameMeta,
+    alertsEnabled,
+    roiModeEnabled,
+    roiPolygons,
+    commitActivityLog,
+    playAlertChime,
+  ]);
 
   const startPairingWithCode = useCallback(
     async (rawCode: string, opts?: { isReconnect?: boolean }) => {
@@ -845,6 +1049,26 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                   pendingTorchResolvers.current.delete(parsed.requestId);
                   if (parsed.error) pending.reject(new Error(parsed.error));
                   else if (parsed.status) pending.resolve(parsed.status);
+                }
+              } else if (parsed.type === 'settings:result' && parsed.requestId) {
+                const pending = pendingSettingsResolvers.current.get(parsed.requestId);
+                if (pending) {
+                  pendingSettingsResolvers.current.delete(parsed.requestId);
+                  if (parsed.status) {
+                    pending.resolve({ status: parsed.status, error: parsed.error });
+                  } else {
+                    pending.reject(new Error(parsed.error || 'Failed to update monitor settings.'));
+                  }
+                }
+              } else if (parsed.type === 'lullaby:result' && parsed.requestId) {
+                const pending = pendingLullabyResolvers.current.get(parsed.requestId);
+                if (pending) {
+                  pendingLullabyResolvers.current.delete(parsed.requestId);
+                  if (parsed.status) {
+                    pending.resolve({ status: parsed.status, error: parsed.error });
+                  } else {
+                    pending.reject(new Error(parsed.error || 'Failed to update soothing sound.'));
+                  }
                 }
               } else if (parsed.type === 'rtc:answer' && parsed.requestId) {
                 const pending = pendingRtcAnswerResolvers.current.get(parsed.requestId);
@@ -1311,6 +1535,134 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     }
   };
 
+  const sendRemoteSettingsPatch = async (patch: Partial<MonitorSettings>) => {
+    if (!tokenRef.current) return;
+    if (remoteSettingsInFlightRef.current) {
+      pendingRemotePatchRef.current = {
+        ...(pendingRemotePatchRef.current ?? {}),
+        ...patch,
+      };
+      return;
+    }
+
+    remoteSettingsInFlightRef.current = true;
+    setRemoteSettingsBusy(true);
+    setRemoteSettingsError(null);
+    let currentPatch: Partial<MonitorSettings> | null = patch;
+
+    try {
+      while (currentPatch && tokenRef.current) {
+        const requestId = Math.random().toString(36).slice(2);
+        const res = await new Promise<{ status: MonitorStatusSnapshot; error?: string }>(
+          (resolve, reject) => {
+            const timer = window.setTimeout(() => {
+              pendingSettingsResolvers.current.delete(requestId);
+              reject(new Error('Monitor settings request timed out.'));
+            }, 8000);
+
+            pendingSettingsResolvers.current.set(requestId, {
+              resolve: (payload) => {
+                window.clearTimeout(timer);
+                resolve(payload);
+              },
+              reject: (e) => {
+                window.clearTimeout(timer);
+                reject(e);
+              },
+            });
+
+            if (rtcDcRef.current?.readyState === 'open') {
+              rtcDcRef.current.send(
+                JSON.stringify({ type: 'settings:update', requestId, patch: currentPatch }),
+              );
+            } else {
+              window.clearTimeout(timer);
+              pendingSettingsResolvers.current.delete(requestId);
+              reject(new Error('Companion link is disconnected.'));
+            }
+          },
+        );
+        setStatus(res.status);
+        if (res.error) setRemoteSettingsError(res.error);
+
+        currentPatch = pendingRemotePatchRef.current;
+        pendingRemotePatchRef.current = null;
+      }
+    } catch (err) {
+      pendingRemotePatchRef.current = null;
+      setRemoteSettingsError(
+        err instanceof Error ? err.message : 'Unable to apply remote monitor setting.',
+      );
+    } finally {
+      remoteSettingsInFlightRef.current = false;
+      setRemoteSettingsBusy(false);
+    }
+  };
+
+  const sendLullabyCommand = async (command: Partial<LullabyState>) => {
+    if (!tokenRef.current) return;
+    if (lullabyInFlightRef.current) {
+      pendingLullabyCmdRef.current = {
+        ...(pendingLullabyCmdRef.current ?? {}),
+        ...command,
+      };
+      return;
+    }
+
+    lullabyInFlightRef.current = true;
+    setLullabyBusy(true);
+    setLullabyError(null);
+    let currentCmd: Partial<LullabyState> | null = command;
+
+    try {
+      while (currentCmd && tokenRef.current) {
+        const requestId = Math.random().toString(36).slice(2);
+        const res = await new Promise<{ status: MonitorStatusSnapshot; error?: string }>(
+          (resolve, reject) => {
+            const timer = window.setTimeout(() => {
+              pendingLullabyResolvers.current.delete(requestId);
+              reject(new Error('Soothing audio request timed out.'));
+            }, 6000);
+
+            pendingLullabyResolvers.current.set(requestId, {
+              resolve: (payload) => {
+                window.clearTimeout(timer);
+                resolve(payload);
+              },
+              reject: (e) => {
+                window.clearTimeout(timer);
+                reject(e);
+              },
+            });
+
+            if (rtcDcRef.current?.readyState === 'open') {
+              rtcDcRef.current.send(
+                JSON.stringify({ type: 'lullaby:set', requestId, command: currentCmd }),
+              );
+            } else {
+              window.clearTimeout(timer);
+              pendingLullabyResolvers.current.delete(requestId);
+              reject(new Error('Companion link is disconnected.'));
+            }
+          },
+        );
+        setStatus(res.status);
+        if (res.error) setLullabyError(res.error);
+
+        currentCmd = pendingLullabyCmdRef.current;
+        pendingLullabyCmdRef.current = null;
+      }
+    } catch (err) {
+      pendingLullabyCmdRef.current = null;
+      setLullabyError(
+        err instanceof Error ? err.message : 'Unable to control soothing audio on monitor.',
+      );
+    } finally {
+      lullabyInFlightRef.current = false;
+      setLullabyBusy(false);
+    }
+  };
+
   const handleSnapshot = async () => {
     if (!captureActionRef.current) return;
     const ok = await captureActionRef.current();
@@ -1507,7 +1859,14 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     lastMetaUiSyncRef.current = 0;
     lastDetCountRef.current = -1;
     setActiveAlert(null);
-    setActivityLog([]);
+    clearSavedClipsOnly();
+    clipBufferRef.current.clearAll();
+    prevBatteryRef.current = null;
+    lastBatteryAlertMsRef.current = 0;
+    setLullabyModalOpen(false);
+    setLullabyError(null);
+    setRemoteMonitorOpen(false);
+    setRemoteSettingsError(null);
     setZoom(1);
     setAudioMuted(true);
     setTalkError(null);
@@ -1956,6 +2315,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           sourceElement={activeRelayBitmap}
           liveOverlayRef={activeWebRtcStream ? viewerOverlayRef : undefined}
           captureActionRef={captureActionRef}
+          frameCaptureRef={frameCaptureRef}
           sourceWidth={frameMeta?.width ?? 0}
           sourceHeight={frameMeta?.height ?? 0}
           detections={displayedDetections}
@@ -2025,6 +2385,27 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               <span className="text-white/40" aria-hidden="true">·</span>
               <span className="font-mono-tabular text-white/75">
                 {frameMeta?.videoFps ?? status?.videoFps ?? 0} fps
+              </span>
+            </>
+          )}
+          {linkHealth === 'connected' && status?.battery?.supported && (
+            <>
+              <span className="text-white/40" aria-hidden="true">·</span>
+              <span
+                className={`inline-flex items-center gap-1 font-mono-tabular ${
+                  !status.battery.charging && status.battery.level <= 20
+                    ? 'text-[#F89E9E] font-bold'
+                    : 'text-white/80'
+                }`}
+              >
+                {status.battery.charging ? (
+                  <BatteryCharging className="w-3.5 h-3.5 text-[#66D1A9]" />
+                ) : status.battery.level <= 20 ? (
+                  <BatteryLow className="w-3.5 h-3.5 text-[#F89E9E]" />
+                ) : (
+                  <BatteryMedium className="w-3.5 h-3.5 text-white/75" />
+                )}
+                <span>{status.battery.level}%</span>
               </span>
             </>
           )}
@@ -2215,6 +2596,32 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             </p>
           </div>
           <div className="shrink-0 flex items-center gap-3 text-xs font-mono-tabular">
+            {status?.battery?.supported && (
+              <span
+                data-testid="viewer-battery-badge"
+                title={
+                  status.battery.charging
+                    ? `Monitor charging (${status.battery.level}%)`
+                    : `Monitor on battery (${status.battery.level}%)`
+                }
+                className={`inline-flex items-center gap-1 font-semibold ${
+                  status.battery.charging
+                    ? 'text-[#1D6B51]'
+                    : status.battery.level <= 20
+                      ? 'text-[#9C2F35]'
+                      : 'text-[#566885]'
+                }`}
+              >
+                {status.battery.charging ? (
+                  <BatteryCharging className="w-3.5 h-3.5 text-[#38AC84]" />
+                ) : status.battery.level <= 20 ? (
+                  <BatteryLow className="w-3.5 h-3.5 text-[#E06469]" />
+                ) : (
+                  <BatteryMedium className="w-3.5 h-3.5 text-[#566885]" />
+                )}
+                <span>{status.battery.level}%</span>
+              </span>
+            )}
             {talking && (
               <span className="inline-flex items-center gap-1.5 text-[#1B639E] font-sans font-bold">
                 <Mic className="w-3.5 h-3.5 animate-pulse" />
@@ -2304,13 +2711,27 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         {activeAlert && (
           <div
             role="alert"
-            className="rounded-3xl border border-[#F5D3BA] bg-[#FFF1E6] px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-xs text-[#7A4414]"
+            className={`rounded-3xl border px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-xs ${
+              activeAlert.kind === 'battery'
+                ? 'border-[#F5C5C7] bg-[#FFF2F2] text-[#9C2F35]'
+                : 'border-[#F5D3BA] bg-[#FFF1E6] text-[#7A4414]'
+            }`}
           >
             <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-              <Bell className="w-4 h-4 text-[#C86E2D] shrink-0 mt-0.5 sm:mt-0" />
+              {activeAlert.kind === 'battery' ? (
+                <BatteryLow className="w-4 h-4 text-[#C93B42] shrink-0 mt-0.5 sm:mt-0" />
+              ) : (
+                <Bell className="w-4 h-4 text-[#C86E2D] shrink-0 mt-0.5 sm:mt-0" />
+              )}
               <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2.5 min-w-0">
-                <span className="font-bold text-[#61340D]">{activeAlert.label}</span>
-                <span className="text-[#7A4414] font-mono-tabular whitespace-nowrap">
+                <span
+                  className={`font-bold ${
+                    activeAlert.kind === 'battery' ? 'text-[#7A1E23]' : 'text-[#61340D]'
+                  }`}
+                >
+                  {activeAlert.label}
+                </span>
+                <span className="font-mono-tabular whitespace-nowrap">
                   {activeAlert.valueText} · {formatClockTime(activeAlert.timestamp)}
                 </span>
               </div>
@@ -2318,7 +2739,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             <button
               type="button"
               onClick={() => setActiveAlert(null)}
-              className="shrink-0 min-h-[38px] px-4 rounded-full bg-white border border-[#F5D3BA] hover:bg-[#FFE6D4] text-[#7A4414] font-semibold cursor-pointer whitespace-nowrap"
+              className={`shrink-0 min-h-[38px] px-4 rounded-full bg-white border font-semibold cursor-pointer whitespace-nowrap ${
+                activeAlert.kind === 'battery'
+                  ? 'border-[#F5C5C7] hover:bg-[#FFE6E7] text-[#9C2F35]'
+                  : 'border-[#F5D3BA] hover:bg-[#FFE6D4] text-[#7A4414]'
+              }`}
             >
               Dismiss
             </button>
@@ -2331,6 +2756,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             sourceElement={activeRelayBitmap}
             liveOverlayRef={activeWebRtcStream ? viewerOverlayRef : undefined}
             captureActionRef={captureActionRef}
+            frameCaptureRef={frameCaptureRef}
             sourceWidth={frameMeta?.width ?? 0}
             sourceHeight={frameMeta?.height ?? 0}
             detections={displayedDetections}
@@ -2543,31 +2969,73 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             <span>{torchBusy ? 'Updating…' : status?.torchOn ? 'Light on' : 'Flashlight'}</span>
           </button>
 
-          <div className="ml-auto flex items-center gap-2">
-            <button
-              type="button"
-              onClick={triggerManualReconnect}
-              disabled={pairBusy}
-              title="Reconnect peer-to-peer link"
-              className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-60 ${
-                linkHealth !== 'connected'
-                  ? 'bg-[#E5F3FF] border-[#BBE0FC] text-[#184C78] hover:bg-[#D5EBFF]'
-                  : 'bg-white border-[#D5E6F8] hover:bg-[#F3F8FF] text-[#1D2B44]'
+          <button
+            type="button"
+            onClick={() => {
+              setLullabyError(null);
+              setLullabyModalOpen(true);
+            }}
+            aria-pressed={Boolean(status?.lullaby?.playing)}
+            data-testid="viewer-lullaby-btn"
+            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+              status?.lullaby?.playing
+                ? 'bg-[#F2EDFD] border-[#C2B0ED] text-[#3A286B]'
+                : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF]'
+            }`}
+          >
+            <Music
+              className={`w-4 h-4 ${
+                status?.lullaby?.playing ? 'text-[#6F52B8] animate-pulse' : 'text-[#6F52B8]'
               }`}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${pairBusy ? 'animate-spin' : ''}`} />
-              <span>{pairBusy ? 'Reconnecting…' : 'Reconnect'}</span>
-            </button>
+            />
+            <span>
+              {status?.lullaby?.playing
+                ? LULLABY_TRACKS.find((t) => t.id === status.lullaby?.track)?.label ?? 'Lullaby'
+                : 'Lullaby'}
+            </span>
+          </button>
 
-            <button
-              type="button"
-              onClick={handleDisconnect}
-              className="min-h-[46px] px-4 py-2.5 rounded-full bg-white border border-[#D5E6F8] hover:bg-[#FFF2F2] hover:text-[#9C2F35] hover:border-[#F5C5C7] text-xs font-semibold text-[#1D2B44] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Disconnect</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setRemoteSettingsError(null);
+              setRemoteMonitorOpen(true);
+            }}
+            disabled={!status}
+            data-testid="viewer-remote-monitor-btn"
+            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-colors ${
+              !status
+                ? 'bg-[#F0F5FB] border-[#DCEAF8] text-[#9AA9C0] cursor-not-allowed'
+                : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF] cursor-pointer'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4 text-[#49A0E8]" />
+            <span>Camera</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={triggerManualReconnect}
+            disabled={pairBusy}
+            title="Reconnect peer-to-peer link"
+            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-60 ${
+              linkHealth !== 'connected'
+                ? 'bg-[#E5F3FF] border-[#BBE0FC] text-[#184C78] hover:bg-[#D5EBFF]'
+                : 'bg-white border-[#D5E6F8] hover:bg-[#F3F8FF] text-[#1D2B44]'
+            }`}
+          >
+            <RefreshCw className={`w-4 h-4 ${pairBusy ? 'animate-spin' : ''}`} />
+            <span>{pairBusy ? 'Reconnecting…' : 'Reconnect'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDisconnect}
+            className="min-h-[46px] px-4 py-2.5 rounded-full bg-white border border-[#D5E6F8] hover:bg-[#FFF2F2] hover:text-[#9C2F35] hover:border-[#F5C5C7] text-xs font-semibold text-[#1D2B44] flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Disconnect</span>
+          </button>
         </div>
 
         {(streamError || talkError) && (
@@ -2877,7 +3345,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             {showActivityLog && activityLog.length > 0 && (
               <button
                 type="button"
-                onClick={() => setActivityLog([])}
+                onClick={clearSavedClipsOnly}
                 className="text-xs font-semibold text-[#566885] hover:text-[#1D2B44] cursor-pointer"
               >
                 Clear
@@ -2897,12 +3365,46 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                   {activityLog.map((item) => (
                     <div
                       key={item.id}
-                      className="py-2 flex items-center justify-between gap-3 text-xs font-mono-tabular"
+                      className="py-2.5 flex items-center justify-between gap-3 text-xs font-mono-tabular"
                     >
-                      <span className="text-[#1D2B44] font-sans font-medium">{item.label}</span>
-                      <span className="text-[#566885] shrink-0">
-                        {item.valueText} · {formatClockTime(item.timestamp)}
-                      </span>
+                      <div className="flex items-center gap-3 min-w-0">
+                        {item.clip && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedClipEvent(item)}
+                            aria-label={`Replay ${item.label} clip`}
+                            className="relative w-14 h-10 rounded-xl overflow-hidden bg-[#151E33] border border-[#D5E6F8] shrink-0 group cursor-pointer"
+                          >
+                            <img
+                              src={item.clip.posterUrl}
+                              alt=""
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                            <span className="absolute inset-0 bg-[#151E33]/35 flex items-center justify-center">
+                              <Play className="w-3.5 h-3.5 text-white fill-current" />
+                            </span>
+                          </button>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-[#1D2B44] font-sans font-semibold truncate">
+                            {item.label}
+                          </div>
+                          <div className="text-[#566885] text-[11px]">
+                            {item.valueText} · {formatClockTime(item.timestamp)}
+                          </div>
+                        </div>
+                      </div>
+                      {item.clip && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedClipEvent(item)}
+                          data-testid={`replay-clip-${item.id}`}
+                          className="shrink-0 min-h-[34px] px-3 rounded-full bg-[#EAF2FC] hover:bg-[#DCEAF9] text-[#1B639E] font-sans font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                          <span>Replay</span>
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2911,6 +3413,32 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           )}
         </div>
       </div>
+
+      <LullabyControlModal
+        open={lullabyModalOpen}
+        lullaby={status?.lullaby ?? DEFAULT_LULLABY_STATE}
+        busy={lullabyBusy}
+        disabled={transportKind !== 'webrtc'}
+        error={lullabyError}
+        onUpdate={sendLullabyCommand}
+        onClose={() => setLullabyModalOpen(false)}
+      />
+
+      <RemoteMonitorModal
+        open={remoteMonitorOpen}
+        settings={status?.settings ?? null}
+        cameraRunning={Boolean(status?.cameraRunning)}
+        busy={remoteSettingsBusy}
+        disabled={transportKind !== 'webrtc'}
+        error={remoteSettingsError}
+        onPatchSettings={sendRemoteSettingsPatch}
+        onClose={() => setRemoteMonitorOpen(false)}
+      />
+
+      <AlertClipModal
+        event={selectedClipEvent}
+        onClose={() => setSelectedClipEvent(null)}
+      />
     </div>
   );
 };

@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_LULLABY_STATE,
   DEFAULT_MONITOR_SETTINGS,
   RESOLUTION_PRESETS,
   clampConfidence,
   clampSensitivity,
   filterDetections,
+  sanitizeLullabyCommand,
+  sanitizeRemoteSettingsPatch,
   type AcceleratorKind,
   type DetectionGroupId,
   type FilteredDetectionBox,
   type FrameMetadata,
+  type LullabyState,
+  type MonitorBatteryStatus,
   type MonitorSettings,
   type MonitorStatusSnapshot,
   type MotionHeatmapGrid,
@@ -17,6 +22,7 @@ import {
 import { PairingManager, type PairingStateSnapshot } from '../shared/pairing';
 import { YOLO_MODEL_LABEL, Yolo26Detector } from '../services/yoloDetector';
 import { CanvasMotionSampler } from '../services/motionHeatmap';
+import { LullabySynthPlayer } from '../services/lullabyPlayer';
 import {
   createPeerConnection,
   waitForIceGathering,
@@ -176,6 +182,9 @@ export interface MonitorController {
   inferenceMs: number | null;
   motionLevel: number;
   motionHeatmap: MotionHeatmapGrid | null;
+  battery: MonitorBatteryStatus;
+  lullaby: LullabyState;
+  lullabyError: string | null;
   activeSourceElement: HTMLVideoElement | null;
   activeStream: MediaStream | null;
   liveOverlayRef: React.RefObject<LiveOverlayState | null>;
@@ -191,6 +200,7 @@ export interface MonitorController {
   stopMonitor: (reasonNotice?: string | null) => void;
   toggleTorch: () => Promise<void>;
   updateSettings: (updater: (prev: MonitorSettings) => MonitorSettings) => void;
+  updateLullaby: (command: Partial<LullabyState>) => Promise<void>;
   toggleGroup: (group: DetectionGroupId) => void;
   clearMotionHeatmap: () => void;
   regenerateCode: () => void;
@@ -234,6 +244,21 @@ export function useMonitorController(): MonitorController {
   const [signalRefreshTick, setSignalRefreshTick] = useState(0);
   const [viewerTalking, setViewerTalking] = useState(false);
   const lastSyncedCodeRef = useRef<string>(pairingState.code);
+
+  const [battery, setBattery] = useState<MonitorBatteryStatus>({
+    supported: false,
+    level: 0,
+    charging: false,
+    updatedAt: 0,
+  });
+  const batteryRef = useRef<MonitorBatteryStatus>(battery);
+  const [lullaby, setLullaby] = useState<LullabyState>(DEFAULT_LULLABY_STATE);
+  const lullabyRef = useRef<LullabyState>(lullaby);
+  const [lullabyError, setLullabyError] = useState<string | null>(null);
+  const lullabyPlayerRef = useRef<LullabySynthPlayer | null>(null);
+  const lullabyFadeTimerRef = useRef<number | null>(null);
+  const lullabyStopTimerRef = useRef<number | null>(null);
+  const lastCameraErrorRef = useRef<string | null>(null);
 
   const monitorIdRef = useRef<string>(createSignalId('mon'));
   const activeRoomCodeRef = useRef<string | null>(null);
@@ -314,6 +339,8 @@ export function useMonitorController(): MonitorController {
     soundLevel: 0,
     lastFrameTimestamp: null,
     settings,
+    battery: batteryRef.current,
+    lullaby: lullabyRef.current,
     transports: ['webrtc-media'],
   });
 
@@ -354,6 +381,8 @@ export function useMonitorController(): MonitorController {
       ...statusSnapshotRef.current,
       ...override,
       settings: settingsRef.current,
+      battery: batteryRef.current,
+      lullaby: lullabyRef.current,
     };
     statusSnapshotRef.current = next;
     const jsonMsg = JSON.stringify({ type: 'status', payload: next });
@@ -364,6 +393,57 @@ export function useMonitorController(): MonitorController {
       }
     }
   }, []);
+
+  // Monitor phone Battery Status API (Android / Chrome / Edge)
+  useEffect(() => {
+    if (typeof navigator === 'undefined') return;
+    const navWithBattery = navigator as Navigator & {
+      getBattery?: () => Promise<{
+        level: number;
+        charging: boolean;
+        addEventListener: (ev: string, fn: () => void) => void;
+        removeEventListener: (ev: string, fn: () => void) => void;
+      }>;
+    };
+    if (typeof navWithBattery.getBattery !== 'function') {
+      return;
+    }
+
+    let cancelled = false;
+    let cleanupListeners: (() => void) | null = null;
+
+    void navWithBattery
+      .getBattery()
+      .then((bm) => {
+        if (cancelled) return;
+        const sync = () => {
+          const nextBat: MonitorBatteryStatus = {
+            supported: true,
+            level: Math.max(0, Math.min(100, Math.round(bm.level * 100))),
+            charging: Boolean(bm.charging),
+            updatedAt: Date.now(),
+          };
+          batteryRef.current = nextBat;
+          setBattery(nextBat);
+          pushStatusToPeers({ battery: nextBat });
+        };
+        sync();
+        bm.addEventListener('levelchange', sync);
+        bm.addEventListener('chargingchange', sync);
+        cleanupListeners = () => {
+          bm.removeEventListener('levelchange', sync);
+          bm.removeEventListener('chargingchange', sync);
+        };
+      })
+      .catch(() => {
+        // Battery API blocked or unsupported
+      });
+
+    return () => {
+      cancelled = true;
+      cleanupListeners?.();
+    };
+  }, [pushStatusToPeers]);
 
   // Push discrete status changes immediately; high-frequency FPS/motion/sound metrics piggyback on metaDc
   useEffect(() => {
@@ -379,6 +459,8 @@ export function useMonitorController(): MonitorController {
       modelError,
       cameraError,
       accelerator,
+      battery,
+      lullaby,
     });
   }, [
     cameraRunning,
@@ -393,6 +475,8 @@ export function useMonitorController(): MonitorController {
     cameraError,
     accelerator,
     settings,
+    battery,
+    lullaby,
     pushStatusToPeers,
   ]);
 
@@ -643,6 +727,10 @@ export function useMonitorController(): MonitorController {
     if (typeof window === 'undefined') return;
     const handleFirstGesture = () => {
       unlockTalkAudioElement();
+      if (!lullabyPlayerRef.current) {
+        lullabyPlayerRef.current = new LullabySynthPlayer();
+      }
+      void lullabyPlayerRef.current.prime();
       if (talkAudioUnlockedRef.current) {
         window.removeEventListener('pointerdown', handleFirstGesture);
         window.removeEventListener('keydown', handleFirstGesture);
@@ -665,6 +753,7 @@ export function useMonitorController(): MonitorController {
       }
     }
     setViewerTalking(anyTalking);
+    lullabyPlayerRef.current?.setDucked(anyTalking);
     if (talkUnDuckTimerRef.current !== null) {
       window.clearTimeout(talkUnDuckTimerRef.current);
       talkUnDuckTimerRef.current = null;
@@ -957,6 +1046,8 @@ export function useMonitorController(): MonitorController {
             on?: boolean;
             active?: boolean;
             sdp?: string;
+            patch?: unknown;
+            command?: unknown;
           };
           if (payload.type === 'torch:set' && payload.requestId) {
             void handleIncomingTorchCommand(Boolean(payload.on), ({ status, error }) => {
@@ -965,6 +1056,34 @@ export function useMonitorController(): MonitorController {
                   JSON.stringify({
                     type: 'torch:result',
                     requestId: payload.requestId,
+                    status,
+                    error,
+                  }),
+                );
+              }
+            });
+          } else if (payload.type === 'settings:update' && payload.requestId) {
+            const reqId = payload.requestId;
+            void applyRemoteSettingsRef.current(payload.patch).then(({ status, error }) => {
+              if (ctrlDc.readyState === 'open') {
+                ctrlDc.send(
+                  JSON.stringify({
+                    type: 'settings:result',
+                    requestId: reqId,
+                    status,
+                    error,
+                  }),
+                );
+              }
+            });
+          } else if (payload.type === 'lullaby:set' && payload.requestId) {
+            const reqId = payload.requestId;
+            void updateLullabyRef.current(payload.command).then(({ status, error }) => {
+              if (ctrlDc.readyState === 'open') {
+                ctrlDc.send(
+                  JSON.stringify({
+                    type: 'lullaby:result',
+                    requestId: reqId,
                     status,
                     error,
                   }),
@@ -1302,6 +1421,23 @@ export function useMonitorController(): MonitorController {
 
       knownFrameDimsRef.current = { w: 0, h: 0 };
       liveOverlayRef.current = null;
+
+      if (lullabyFadeTimerRef.current !== null) {
+        window.clearTimeout(lullabyFadeTimerRef.current);
+        lullabyFadeTimerRef.current = null;
+      }
+      if (lullabyStopTimerRef.current !== null) {
+        window.clearTimeout(lullabyStopTimerRef.current);
+        lullabyStopTimerRef.current = null;
+      }
+      lullabyPlayerRef.current?.stop();
+      const stoppedLullaby: LullabyState = {
+        ...lullabyRef.current,
+        playing: false,
+        endsAt: null,
+      };
+      lullabyRef.current = stoppedLullaby;
+      setLullaby(stoppedLullaby);
 
       setCameraRunning(false);
       setActiveStream(null);
@@ -1806,6 +1942,7 @@ export function useMonitorController(): MonitorController {
     runningRef.current = false;
     sourceKindRef.current = 'none';
     generationRef.current += 1;
+    const myGen = generationRef.current;
     knownFrameDimsRef.current = { w: 0, h: 0 };
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
@@ -1820,20 +1957,25 @@ export function useMonitorController(): MonitorController {
     audioTrackRef.current = null;
     cleanupAudioAnalyser();
 
+    lastCameraErrorRef.current = null;
     setCameraError(null);
     setBackgroundNotice(null);
 
-    // Prime talkback audio output element inside the Start Monitor user gesture for Android Chrome & iOS Safari
+    // Prime talkback & lullaby audio playback inside the Start Monitor user gesture for Android Chrome & iOS Safari
     unlockTalkAudioElement();
+    if (!lullabyPlayerRef.current) {
+      lullabyPlayerRef.current = new LullabySynthPlayer();
+    }
+    void lullabyPlayerRef.current.prime();
 
     if (settingsRef.current.detectionEnabled) {
       void ensureModelLoaded();
     }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError(
-        'Camera capture requires HTTPS or localhost. Open this URL over HTTPS on your device.',
-      );
+      const msg = 'Camera capture requires HTTPS or localhost. Open this URL over HTTPS on your device.';
+      lastCameraErrorRef.current = msg;
+      setCameraError(msg);
       return;
     }
 
@@ -1880,6 +2022,7 @@ export function useMonitorController(): MonitorController {
         }
       }
     } catch (err) {
+      if (generationRef.current !== myGen) return;
       const message =
         err instanceof DOMException && err.name === 'NotAllowedError'
           ? 'Camera permission was denied. Allow camera access in your browser settings and try again.'
@@ -1888,13 +2031,22 @@ export function useMonitorController(): MonitorController {
             : err instanceof Error
               ? `Unable to start camera: ${err.message}`
               : 'Unable to start camera.';
+      lastCameraErrorRef.current = message;
       setCameraError(message);
+      return;
+    }
+
+    if (generationRef.current !== myGen) {
+      for (const t of stream.getTracks()) t.stop();
       return;
     }
 
     const track = stream.getVideoTracks()[0];
     if (!track) {
-      setCameraError('Camera stream opened without a video track.');
+      for (const t of stream.getTracks()) t.stop();
+      const msg = 'Camera stream opened without a video track.';
+      lastCameraErrorRef.current = msg;
+      setCameraError(msg);
       return;
     }
     const audioTrack = stream.getAudioTracks()[0] ?? null;
@@ -1913,6 +2065,11 @@ export function useMonitorController(): MonitorController {
       // ignore iOS autoplay promise
     }
 
+    if (generationRef.current !== myGen) {
+      for (const t of stream.getTracks()) t.stop();
+      return;
+    }
+
     streamRef.current = stream;
     setActiveStream(stream);
     videoTrackRef.current = track;
@@ -1924,7 +2081,6 @@ export function useMonitorController(): MonitorController {
     void syncRtcMediaTracks(track, audioTrack);
     void acquireWakeLock();
 
-    const myGen = generationRef.current;
     const refreshTorchCapability = () => {
       if (generationRef.current !== myGen || videoTrackRef.current !== track) return;
       void probeTorchSupport(track).then((hasTorch) => {
@@ -1988,6 +2144,16 @@ export function useMonitorController(): MonitorController {
         talkAudioElRef.current.remove();
         talkAudioElRef.current = null;
       }
+      if (lullabyFadeTimerRef.current !== null) {
+        window.clearTimeout(lullabyFadeTimerRef.current);
+        lullabyFadeTimerRef.current = null;
+      }
+      if (lullabyStopTimerRef.current !== null) {
+        window.clearTimeout(lullabyStopTimerRef.current);
+        lullabyStopTimerRef.current = null;
+      }
+      lullabyPlayerRef.current?.dispose();
+      lullabyPlayerRef.current = null;
       void detectorRef.current?.dispose();
     };
   }, [closeAllRtcPeers, stopMonitor]);
@@ -2022,6 +2188,127 @@ export function useMonitorController(): MonitorController {
       });
     },
     [startMonitor],
+  );
+
+  const applyRemoteSettings = useCallback(
+    async (rawPatch: unknown): Promise<{ status: MonitorStatusSnapshot; error?: string }> => {
+      const cleanPatch = sanitizeRemoteSettingsPatch(rawPatch);
+      if (Object.keys(cleanPatch).length === 0) {
+        return { status: statusSnapshotRef.current };
+      }
+
+      const prev = settingsRef.current;
+      const next: MonitorSettings = { ...prev, ...cleanPatch };
+      const needsRestart =
+        runningRef.current &&
+        sourceKindRef.current === 'camera' &&
+        (next.resolution !== prev.resolution ||
+          next.frameRateMode !== prev.frameRateMode ||
+          next.cameraFacing !== prev.cameraFacing ||
+          next.audioEnabled !== prev.audioEnabled);
+
+      settingsRef.current = next;
+      setSettings(next);
+
+      if (needsRestart) {
+        await startMonitor();
+      }
+
+      const snapshot: MonitorStatusSnapshot = {
+        ...statusSnapshotRef.current,
+        cameraRunning: runningRef.current,
+        sourceKind: sourceKindRef.current,
+        audioSupported: Boolean(audioTrackRef.current),
+        settings: settingsRef.current,
+        battery: batteryRef.current,
+        lullaby: lullabyRef.current,
+      };
+      statusSnapshotRef.current = snapshot;
+      pushStatusToPeers(snapshot);
+      return { status: snapshot, error: lastCameraErrorRef.current ?? undefined };
+    },
+    [pushStatusToPeers, startMonitor],
+  );
+
+  const applyRemoteSettingsRef = useRef(applyRemoteSettings);
+  applyRemoteSettingsRef.current = applyRemoteSettings;
+
+  const updateLullaby = useCallback(
+    async (rawCmd: unknown): Promise<{ status: MonitorStatusSnapshot; error?: string }> => {
+      if (lullabyFadeTimerRef.current !== null) {
+        window.clearTimeout(lullabyFadeTimerRef.current);
+        lullabyFadeTimerRef.current = null;
+      }
+      if (lullabyStopTimerRef.current !== null) {
+        window.clearTimeout(lullabyStopTimerRef.current);
+        lullabyStopTimerRef.current = null;
+      }
+
+      const next = sanitizeLullabyCommand(rawCmd, lullabyRef.current, Date.now());
+      if (!lullabyPlayerRef.current) {
+        lullabyPlayerRef.current = new LullabySynthPlayer();
+      }
+
+      let error: string | undefined;
+      if (next.playing) {
+        try {
+          setLullabyError(null);
+          await lullabyPlayerRef.current.start(next.track, next.volume);
+        } catch (err) {
+          error =
+            err instanceof Error
+              ? err.message
+              : 'Tap Start monitor on the camera phone to allow audio playback.';
+          setLullabyError(error);
+          const reverted: LullabyState = { ...next, playing: false, endsAt: null };
+          lullabyRef.current = reverted;
+          setLullaby(reverted);
+          pushStatusToPeers({ lullaby: reverted });
+          return { status: statusSnapshotRef.current, error };
+        }
+
+        if (next.endsAt !== null) {
+          const remainingMs = Math.max(0, next.endsAt - Date.now());
+          if (remainingMs > 4500) {
+            lullabyFadeTimerRef.current = window.setTimeout(() => {
+              lullabyFadeTimerRef.current = null;
+              lullabyPlayerRef.current?.setVolume(Math.max(0.05, next.volume * 0.25));
+            }, remainingMs - 4000);
+          }
+          lullabyStopTimerRef.current = window.setTimeout(() => {
+            lullabyStopTimerRef.current = null;
+            lullabyPlayerRef.current?.stop();
+            const ended: LullabyState = {
+              ...lullabyRef.current,
+              playing: false,
+              endsAt: null,
+            };
+            lullabyRef.current = ended;
+            setLullaby(ended);
+            pushStatusToPeers({ lullaby: ended });
+          }, remainingMs);
+        }
+      } else {
+        setLullabyError(null);
+        lullabyPlayerRef.current.stop();
+      }
+
+      lullabyRef.current = next;
+      setLullaby(next);
+      pushStatusToPeers({ lullaby: next });
+      return { status: statusSnapshotRef.current, error };
+    },
+    [pushStatusToPeers],
+  );
+
+  const updateLullabyRef = useRef(updateLullaby);
+  updateLullabyRef.current = updateLullaby;
+
+  const updateLullabyPublic = useCallback(
+    async (command: Partial<LullabyState>) => {
+      await updateLullaby(command);
+    },
+    [updateLullaby],
   );
 
   const toggleGroup = useCallback(
@@ -2087,6 +2374,9 @@ export function useMonitorController(): MonitorController {
     inferenceMs,
     motionLevel,
     motionHeatmap: null,
+    battery,
+    lullaby,
+    lullabyError,
     activeSourceElement,
     activeStream,
     liveOverlayRef,
@@ -2102,6 +2392,7 @@ export function useMonitorController(): MonitorController {
     stopMonitor,
     toggleTorch,
     updateSettings,
+    updateLullaby: updateLullabyPublic,
     toggleGroup,
     clearMotionHeatmap,
     regenerateCode,

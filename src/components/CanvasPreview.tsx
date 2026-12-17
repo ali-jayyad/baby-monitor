@@ -18,6 +18,7 @@ interface CanvasPreviewProps {
   videoStream?: MediaStream | null;
   liveOverlayRef?: React.RefObject<LiveOverlayState | null>;
   captureActionRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
+  frameCaptureRef?: React.MutableRefObject<(() => Promise<Blob | null>) | null>;
   sourceWidth: number;
   sourceHeight: number;
   detections: readonly FilteredDetectionBox[];
@@ -370,6 +371,7 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
   videoStream = null,
   liveOverlayRef,
   captureActionRef,
+  frameCaptureRef,
   sourceWidth,
   sourceHeight,
   detections,
@@ -810,6 +812,49 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
       captureActionRef.current = null;
     };
   }, [captureActionRef, videoStream, sourceElement, sourceWidth, sourceHeight]);
+
+  useEffect(() => {
+    if (!frameCaptureRef) return;
+    let scratchCanvas: HTMLCanvasElement | null = null;
+    frameCaptureRef.current = async () => {
+      const video = videoRef.current;
+      let src: CanvasImageSource | null = null;
+      let srcW = 0;
+      let srcH = 0;
+      if (videoStream && video && video.readyState >= 2 && video.videoWidth > 0) {
+        src = video;
+        srcW = video.videoWidth;
+        srcH = video.videoHeight;
+      } else if (sourceElement && sourceWidth > 0 && sourceHeight > 0) {
+        src = sourceElement;
+        srcW = sourceWidth;
+        srcH = sourceHeight;
+      } else {
+        return null;
+      }
+      if (!scratchCanvas) {
+        scratchCanvas = document.createElement('canvas');
+      }
+      const maxW = 480;
+      const scale = srcW > maxW ? maxW / srcW : 1;
+      const targetW = Math.max(1, Math.round(srcW * scale));
+      const targetH = Math.max(1, Math.round(srcH * scale));
+      if (scratchCanvas.width !== targetW || scratchCanvas.height !== targetH) {
+        scratchCanvas.width = targetW;
+        scratchCanvas.height = targetH;
+      }
+      const ctx = scratchCanvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(src, 0, 0, targetW, targetH);
+      return new Promise<Blob | null>((resolve) =>
+        scratchCanvas?.toBlob(resolve, 'image/jpeg', 0.72),
+      );
+    };
+    return () => {
+      frameCaptureRef.current = null;
+      scratchCanvas = null;
+    };
+  }, [frameCaptureRef, videoStream, sourceElement, sourceWidth, sourceHeight]);
 
   useEffect(() => {
     const video = videoRef.current;

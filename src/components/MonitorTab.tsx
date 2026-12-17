@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BatteryCharging,
+  BatteryLow,
+  BatteryMedium,
   Flashlight,
   Mic,
   Moon,
+  Music,
   Play,
   Square,
   Sun,
@@ -13,7 +17,7 @@ import {
   VolumeX,
   Waves,
 } from 'lucide-react';
-import type { CameraFacing } from '../shared/coco';
+import { LULLABY_TRACKS, type CameraFacing } from '../shared/coco';
 import type { MonitorController } from '../hooks/useMonitorController';
 import { CanvasPreview } from './CanvasPreview';
 
@@ -44,6 +48,9 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
     detectionFps,
     inferenceMs,
     motionLevel,
+    battery,
+    lullaby,
+    lullabyError,
     activeSourceElement,
     activeStream,
     liveOverlayRef,
@@ -57,6 +64,7 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
     stopMonitor,
     toggleTorch,
     updateSettings,
+    updateLullaby,
   } = controller;
 
   const [dimmed, setDimmed] = useState(false);
@@ -187,6 +195,27 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
             </p>
           </div>
           <div className="shrink-0 flex items-center gap-3 text-xs font-mono-tabular">
+            {battery.supported && (
+              <span
+                title={battery.charging ? `Charging · ${battery.level}%` : `Battery ${battery.level}%`}
+                className={`inline-flex items-center gap-1 font-semibold ${
+                  !battery.charging && battery.level <= 20
+                    ? 'text-[#9C2F35]'
+                    : battery.charging
+                      ? 'text-[#1D6B51]'
+                      : 'text-[#566885]'
+                }`}
+              >
+                {battery.charging ? (
+                  <BatteryCharging className="w-3.5 h-3.5" />
+                ) : battery.level <= 20 ? (
+                  <BatteryLow className="w-3.5 h-3.5" />
+                ) : (
+                  <BatteryMedium className="w-3.5 h-3.5" />
+                )}
+                <span>{battery.level}%</span>
+              </span>
+            )}
             {viewerTalking && (
               <span className="inline-flex items-center gap-1.5 text-[#1B639E] font-sans font-bold">
                 <Mic className="w-3.5 h-3.5" />
@@ -336,6 +365,31 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
         {backgroundNotice && !cameraRunning && (
           <div className="rounded-2xl border border-[#DCEAF8] bg-white p-4 text-xs sm:text-sm text-[#566885]">
             {backgroundNotice}
+          </div>
+        )}
+
+        {lullaby.playing && (
+          <div className="rounded-2xl border border-[#D9CCF5] bg-[#F2EDFD] px-4 py-3 flex items-center justify-between gap-3 text-xs text-[#3A286B]">
+            <div className="flex items-center gap-2 min-w-0">
+              <Music className="w-4 h-4 text-[#6F52B8] shrink-0" />
+              <span className="font-semibold truncate">
+                Playing {LULLABY_TRACKS.find((t) => t.id === lullaby.track)?.label ?? lullaby.track}
+                {lullaby.endsAt ? ` · ${Math.max(1, Math.ceil((lullaby.endsAt - Date.now()) / 60_000))}m left` : ''}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void updateLullaby({ playing: false })}
+              className="shrink-0 min-h-[36px] px-3.5 rounded-full bg-white border border-[#D9CCF5] hover:bg-[#E7DFFB] font-semibold text-[#3A286B] cursor-pointer"
+            >
+              Stop audio
+            </button>
+          </div>
+        )}
+
+        {lullabyError && (
+          <div role="status" className="rounded-2xl border border-[#F2CF8D] bg-[#FFF7E6] p-3.5 text-xs text-[#7D4F12]">
+            {lullabyError}
           </div>
         )}
 
