@@ -85,6 +85,7 @@ function drawMotionHeatmapOverlay(
   offsetY: number,
   drawW: number,
   drawH: number,
+  roiPolygons?: readonly (readonly { x: number; y: number }[])[],
 ): void {
   if (heatmap.cols <= 0 || heatmap.rows <= 0 || heatmap.bins.length < heatmap.cols * heatmap.rows) {
     return;
@@ -133,7 +134,23 @@ function drawMotionHeatmapOverlay(
   }
   hCtx.putImageData(sharedHeatImageData, 0, 0);
 
+  const activePolys = roiPolygons?.filter((p) => p.length >= 3);
+  const clipToPolys = Boolean(activePolys && activePolys.length > 0);
+
   ctx.save();
+  if (clipToPolys && activePolys) {
+    ctx.beginPath();
+    for (const poly of activePolys) {
+      for (let i = 0; i < poly.length; i++) {
+        const px = offsetX + poly[i].x * drawW;
+        const py = offsetY + poly[i].y * drawH;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    }
+    ctx.clip();
+  }
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'medium';
   ctx.drawImage(sharedHeatCanvas, offsetX, offsetY, drawW, drawH);
@@ -250,7 +267,7 @@ export function drawOverlayOnCanvas(
   const offsetY = (canvasH - drawH) / 2;
 
   if (motionHeatmap) {
-    drawMotionHeatmapOverlay(ctx, motionHeatmap, offsetX, offsetY, drawW, drawH);
+    drawMotionHeatmapOverlay(ctx, motionHeatmap, offsetX, offsetY, drawW, drawH, roiPolygons);
   }
 
   if (

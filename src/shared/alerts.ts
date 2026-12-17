@@ -114,6 +114,19 @@ export function computeRoiMotionLevel(
     }
   }
 
+  if (countInside === 0) {
+    for (const poly of activePolys) {
+      for (const pt of poly) {
+        const c = Math.min(cols - 1, Math.max(0, Math.floor(pt.x * cols)));
+        const r = Math.min(rows - 1, Math.max(0, Math.floor(pt.y * rows)));
+        const val = bins[r * cols + c] || 0;
+        if (val > maxInside) maxInside = val;
+        sumInside += val;
+        countInside++;
+      }
+    }
+  }
+
   if (countInside === 0) return 0;
   // Scaled 0..100 motion level in ROI
   const maxScaled = Math.min(100, Math.round((maxInside / 255) * 100));
@@ -311,4 +324,42 @@ export function evaluateBatteryAlert(
   }
 
   return null;
+}
+
+/**
+ * Masks out motion heatmap bins falling outside active ROI polygons.
+ */
+export function filterHeatmapByRoi(
+  heatmap: MotionHeatmapGrid | null | undefined,
+  polygons: readonly (readonly RoiPoint[])[],
+): MotionHeatmapGrid | null {
+  if (!heatmap || !heatmap.bins) return heatmap ?? null;
+  const activePolys = polygons.filter((p) => p.length >= 3);
+  if (activePolys.length === 0) return heatmap;
+  const cols = heatmap.cols;
+  const rows = heatmap.rows;
+  const newBins = new Array(heatmap.bins.length).fill(0);
+  let includedAny = false;
+  for (let r = 0; r < rows; r++) {
+    const cy = (r + 0.5) / rows;
+    for (let c = 0; c < cols; c++) {
+      const cx = (c + 0.5) / cols;
+      if (isPointInAnyPolygon({ x: cx, y: cy }, activePolys)) {
+        const idx = r * cols + c;
+        newBins[idx] = heatmap.bins[idx] || 0;
+        includedAny = true;
+      }
+    }
+  }
+  if (!includedAny) {
+    for (const poly of activePolys) {
+      for (const pt of poly) {
+        const c = Math.min(cols - 1, Math.max(0, Math.floor(pt.x * cols)));
+        const r = Math.min(rows - 1, Math.max(0, Math.floor(pt.y * rows)));
+        const idx = r * cols + c;
+        newBins[idx] = heatmap.bins[idx] || 0;
+      }
+    }
+  }
+  return { ...heatmap, bins: newBins };
 }

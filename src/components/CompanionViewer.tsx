@@ -48,6 +48,7 @@ import {
   evaluateBatteryAlert,
   evaluateNurseryAlert,
   filterDetectionsByRoi,
+  filterHeatmapByRoi,
   formatClockTime,
   formatRelativeSeenTime,
   nextZoomPreset,
@@ -133,6 +134,10 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const [showActivityLog, setShowActivityLog] = useState(false);
   const [roiModeEnabled, setRoiModeEnabled] = useState(false);
   const [roiPolygons, setRoiPolygons] = useState<{ x: number; y: number }[][]>([]);
+  const roiPolygonsRef = useRef(roiPolygons);
+  roiPolygonsRef.current = roiPolygons;
+  const roiModeEnabledRef = useRef(roiModeEnabled);
+  roiModeEnabledRef.current = roiModeEnabled;
   const [currentRoiPoints, setCurrentRoiPoints] = useState<{ x: number; y: number }[]>([]);
   const [lastPersonSeenAt, setLastPersonSeenAt] = useState<number | null>(null);
   const [relativeTick, setRelativeTick] = useState(() => Date.now());
@@ -419,15 +424,26 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   useEffect(() => {
     const latest = latestMetaRef.current;
     if (!latest) return;
+    const activePolys = roiPolygons.filter((p) => p.length >= 3);
+    const isRoiActive = roiModeEnabled && activePolys.length > 0;
+    const rawDets = showBoxes ? latest.detections : [];
+    const filteredDets =
+      isRoiActive && latest.width > 0 && latest.height > 0
+        ? filterDetectionsByRoi(rawDets, activePolys, latest.width, latest.height)
+        : rawDets;
+    const rawHeat = showHeatmap ? (latest.motionHeatmap ?? null) : null;
+    const filteredHeat =
+      isRoiActive && rawHeat ? filterHeatmapByRoi(rawHeat, activePolys) : rawHeat;
+
     viewerOverlayVersionRef.current += 1;
     viewerOverlayRef.current = {
-      detections: showBoxes ? latest.detections : [],
-      motionHeatmap: showHeatmap ? (latest.motionHeatmap ?? null) : null,
+      detections: filteredDets,
+      motionHeatmap: filteredHeat,
       width: latest.width,
       height: latest.height,
       version: viewerOverlayVersionRef.current,
     };
-  }, [showBoxes, showHeatmap]);
+  }, [showBoxes, showHeatmap, roiModeEnabled, roiPolygons]);
 
   useEffect(() => {
     if (!displayMenuOpen) return;
@@ -454,12 +470,18 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   }, [displayMenuOpen]);
 
   useEffect(() => {
-    if (status?.cameraRunning && (frameMeta?.detections.length ?? 0) > 0) {
+    const activeRoiPolygons = roiPolygons.filter((p) => p.length >= 3);
+    const isRoiFilterActive = roiModeEnabled && activeRoiPolygons.length > 0;
+    const count =
+      isRoiFilterActive && frameMeta && (frameMeta.width ?? 0) > 0 && (frameMeta.height ?? 0) > 0
+        ? filterDetectionsByRoi(frameMeta.detections, activeRoiPolygons, frameMeta.width, frameMeta.height).length
+        : (frameMeta?.detections.length ?? 0);
+    if (status?.cameraRunning && count > 0) {
       const now = Date.now();
       setLastPersonSeenAt(now);
       setRelativeTick(now);
     }
-  }, [status?.cameraRunning, frameMeta?.detections.length]);
+  }, [status?.cameraRunning, frameMeta, roiModeEnabled, roiPolygons]);
 
   useEffect(() => {
     if (!token || lastPersonSeenAt === null) return;
@@ -936,10 +958,21 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 const payload = parsed.payload;
                 latestMetaRef.current = payload;
                 const flags = displayFlagsRef.current;
+                const activePolys = roiPolygonsRef.current.filter((p) => p.length >= 3);
+                const isRoiActive = roiModeEnabledRef.current && activePolys.length > 0;
+                const rawDets = flags.showBoxes ? payload.detections : [];
+                const filteredDets =
+                  isRoiActive && payload.width > 0 && payload.height > 0
+                    ? filterDetectionsByRoi(rawDets, activePolys, payload.width, payload.height)
+                    : rawDets;
+                const rawHeat = flags.showHeatmap ? (payload.motionHeatmap ?? null) : null;
+                const filteredHeat =
+                  isRoiActive && rawHeat ? filterHeatmapByRoi(rawHeat, activePolys) : rawHeat;
+
                 viewerOverlayVersionRef.current += 1;
                 viewerOverlayRef.current = {
-                  detections: flags.showBoxes ? payload.detections : [],
-                  motionHeatmap: flags.showHeatmap ? (payload.motionHeatmap ?? null) : null,
+                  detections: filteredDets,
+                  motionHeatmap: filteredHeat,
                   width: payload.width,
                   height: payload.height,
                   version: viewerOverlayVersionRef.current,
@@ -1663,6 +1696,25 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     }
   };
 
+  const initializedRoiFromMonitorRef = useRef(false);
+  useEffect(() => {
+    if (initializedRoiFromMonitorRef.current) return;
+    if (status?.settings.roiPolygons && status.settings.roiPolygons.length > 0) {
+      initializedRoiFromMonitorRef.current = true;
+      setRoiPolygons(status.settings.roiPolygons);
+    }
+  }, [status?.settings.roiPolygons]);
+
+  const lastSyncedRoiRef = useRef<string>('');
+  useEffect(() => {
+    if (!token) return;
+    const active = roiModeEnabled ? roiPolygons.filter((p) => p.length >= 3) : [];
+    const serialized = JSON.stringify(active);
+    if (serialized === lastSyncedRoiRef.current) return;
+    lastSyncedRoiRef.current = serialized;
+    void sendRemoteSettingsPatch({ roiPolygons: active });
+  }, [roiPolygons, roiModeEnabled, token]);
+
   const handleSnapshot = async () => {
     if (!captureActionRef.current) return;
     const ok = await captureActionRef.current();
@@ -2031,7 +2083,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     );
   }
 
-  const displayedDetections = showBoxes ? (frameMeta?.detections ?? []) : [];
+
   const torchDisabled = !status?.cameraRunning || !status?.torchSupported || torchBusy;
 
   const activeWebRtcStream =
@@ -2058,6 +2110,17 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const rawMotionLevel = frameMeta?.motionLevel ?? 0;
   const activeRoiPolygons = roiPolygons.filter((p) => p.length >= 3);
   const isRoiFilterActive = roiModeEnabled && activeRoiPolygons.length > 0;
+
+  const rawDetections = showBoxes ? (frameMeta?.detections ?? []) : [];
+  const displayedDetections =
+    isRoiFilterActive && frameMeta && frameMeta.width > 0 && frameMeta.height > 0
+      ? filterDetectionsByRoi(rawDetections, activeRoiPolygons, frameMeta.width, frameMeta.height)
+      : rawDetections;
+
+  const rawHeatmap = showHeatmap ? (frameMeta?.motionHeatmap ?? null) : null;
+  const displayedHeatmap =
+    isRoiFilterActive && rawHeatmap ? filterHeatmapByRoi(rawHeatmap, activeRoiPolygons) : rawHeatmap;
+
   const effectiveRoiMotionLevel = isRoiFilterActive
     ? computeRoiMotionLevel(frameMeta?.motionHeatmap, activeRoiPolygons, 0)
     : rawMotionLevel;
@@ -2072,7 +2135,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const personSeenText = formatRelativeSeenTime(
     lastPersonSeenAt,
     relativeTick,
-    Boolean(status?.cameraRunning && (frameMeta?.detections.length ?? 0) > 0),
+    Boolean(status?.cameraRunning && displayedDetections.length > 0),
   );
   const linkLabel =
     linkHealth === 'reconnecting'
@@ -2319,11 +2382,13 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           sourceWidth={frameMeta?.width ?? 0}
           sourceHeight={frameMeta?.height ?? 0}
           detections={displayedDetections}
-          motionHeatmap={showHeatmap ? (frameMeta?.motionHeatmap ?? null) : null}
+          motionHeatmap={displayedHeatmap}
           showLabels={showLabels}
           zoom={zoom}
           audioMuted={audioMuted || !canListenAudio}
           renderRevision={renderRevision}
+          roiModeEnabled={roiModeEnabled}
+          roiPolygons={roiPolygons}
           fullViewport
           emptyTitle={status?.cameraRunning ? 'Waiting for first frame…' : 'Camera in standby'}
           emptySubtitle={
@@ -2760,7 +2825,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             sourceWidth={frameMeta?.width ?? 0}
             sourceHeight={frameMeta?.height ?? 0}
             detections={displayedDetections}
-            motionHeatmap={showHeatmap ? (frameMeta?.motionHeatmap ?? null) : null}
+            motionHeatmap={displayedHeatmap}
             showLabels={showLabels}
             zoom={zoom}
             audioMuted={audioMuted || !canListenAudio}

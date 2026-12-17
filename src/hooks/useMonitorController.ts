@@ -41,7 +41,12 @@ import {
   writeMonitorOffer,
   type SignalPeerDoc,
 } from '../services/firebaseSignaling';
-import { computeAudioLevelPercent } from '../shared/alerts';
+import {
+  computeAudioLevelPercent,
+  computeRoiMotionLevel,
+  filterDetectionsByRoi,
+  filterHeatmapByRoi,
+} from '../shared/alerts';
 import { withAppBase } from '../shared/basePath';
 import type { LiveOverlayState } from '../components/CanvasPreview';
 
@@ -359,22 +364,38 @@ export function useMonitorController(): MonitorController {
     }
     if (liveOverlayRef.current) {
       overlayVersionRef.current += 1;
+      const rawDets = filterDetections(latestRawRef.current.boxes, settings);
+      const activePolys = settings.roiPolygons?.filter((p) => p.length >= 3);
+      const isRoiActive = Boolean(activePolys && activePolys.length > 0);
+      const width = frameWidth;
+      const height = frameHeight;
+      const dets =
+        isRoiActive && width > 0 && height > 0
+          ? filterDetectionsByRoi(rawDets, activePolys!, width, height)
+          : rawDets;
+      const rawHeat =
+        settings.motionHeatmapEnabled && latestMotionRef.current.hasHeat
+          ? latestMotionRef.current.heatmap
+          : null;
+      const heat = isRoiActive && rawHeat ? filterHeatmapByRoi(rawHeat, activePolys!) : rawHeat;
+
       liveOverlayRef.current = {
         ...liveOverlayRef.current,
-        detections: filterDetections(latestRawRef.current.boxes, settings),
-        motionHeatmap:
-          settings.motionHeatmapEnabled && latestMotionRef.current.hasHeat
-            ? latestMotionRef.current.heatmap
-            : null,
+        detections: dets,
+        motionHeatmap: heat,
         version: overlayVersionRef.current,
       };
     }
-  }, [settings]);
+  }, [settings, frameWidth, frameHeight]);
 
-  const filteredDetections = useMemo(
-    () => filterDetections(rawDetections, settings),
-    [rawDetections, settings],
-  );
+  const filteredDetections = useMemo(() => {
+    const raw = filterDetections(rawDetections, settings);
+    const polys = settings.roiPolygons?.filter((p) => p.length >= 3);
+    if (polys && polys.length > 0 && frameWidth > 0 && frameHeight > 0) {
+      return filterDetectionsByRoi(raw, polys, frameWidth, frameHeight);
+    }
+    return raw;
+  }, [rawDetections, settings, frameWidth, frameHeight]);
 
   const pushStatusToPeers = useCallback((override?: Partial<MonitorStatusSnapshot>) => {
     const next: MonitorStatusSnapshot = {
@@ -1580,6 +1601,7 @@ export function useMonitorController(): MonitorController {
     let lastAudioSampleMs = 0;
     let cachedDetTimestamp = -1;
     let cachedDetSettings: MonitorSettings | null = null;
+    let cachedDetDims = { w: 0, h: 0 };
     let cachedFiltered: FilteredDetectionBox[] = [];
 
     const getCachedFiltered = (
@@ -1587,15 +1609,25 @@ export function useMonitorController(): MonitorController {
       detTimestamp: number,
       curSettings: MonitorSettings,
     ): FilteredDetectionBox[] => {
+      const fw = knownFrameDimsRef.current.w || (videoElRef.current?.videoWidth ?? 0);
+      const fh = knownFrameDimsRef.current.h || (videoElRef.current?.videoHeight ?? 0);
       if (
         cachedDetTimestamp === detTimestamp &&
-        cachedDetSettings === curSettings
+        cachedDetSettings === curSettings &&
+        cachedDetDims.w === fw &&
+        cachedDetDims.h === fh
       ) {
         return cachedFiltered;
       }
       cachedDetTimestamp = detTimestamp;
       cachedDetSettings = curSettings;
-      cachedFiltered = filterDetections(boxes, curSettings);
+      cachedDetDims = { w: fw, h: fh };
+      let filtered = filterDetections(boxes, curSettings);
+      const activePolys = curSettings.roiPolygons?.filter((p) => p.length >= 3);
+      if (activePolys && activePolys.length > 0 && fw > 0 && fh > 0) {
+        filtered = filterDetectionsByRoi(filtered, activePolys, fw, fh);
+      }
+      cachedFiltered = filtered;
       return cachedFiltered;
     };
 
@@ -1651,6 +1683,9 @@ export function useMonitorController(): MonitorController {
       }
 
       if (source && width > 0 && height > 0) {
+        if (knownFrameDimsRef.current.w !== width || knownFrameDimsRef.current.h !== height) {
+          knownFrameDimsRef.current = { w: width, h: height };
+        }
         const nowMs = performance.now();
         const isNewVideoFrame = source.currentTime !== lastVideoTime;
         if (isNewVideoFrame) {
@@ -1685,10 +1720,20 @@ export function useMonitorController(): MonitorController {
             );
             const hadHeat = latestMotionRef.current.hasHeat;
             const nowHasHeat = Boolean(motionRes.hasHeat);
+            const activePolys = curSettings.roiPolygons?.filter((p) => p.length >= 3);
+            const isRoiActive = Boolean(activePolys && activePolys.length > 0);
+            const effectiveHeatmap =
+              isRoiActive && motionRes.heatmap
+                ? filterHeatmapByRoi(motionRes.heatmap, activePolys!)
+                : motionRes.heatmap;
+            const effectiveMotionLevel = isRoiActive
+              ? computeRoiMotionLevel(motionRes.heatmap, activePolys!, motionRes.motionLevel)
+              : motionRes.motionLevel;
+
             latestMotionRef.current = {
-              level: motionRes.motionLevel,
-              heatmap: motionRes.heatmap,
-              hasHeat: nowHasHeat,
+              level: effectiveMotionLevel,
+              heatmap: effectiveHeatmap,
+              hasHeat: nowHasHeat && effectiveMotionLevel > 0,
             };
             if (hadHeat || nowHasHeat) {
               overlayChanged = true;

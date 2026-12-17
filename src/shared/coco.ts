@@ -35,6 +35,7 @@ export interface MonitorSettings {
   cameraFacing: CameraFacing;
   groups: DetectionGroupsEnabled;
   minConfidence: number; // 0.10 to 0.95
+  roiPolygons?: { x: number; y: number }[][];
 }
 
 export const DEFAULT_MONITOR_SETTINGS: MonitorSettings = {
@@ -286,6 +287,25 @@ export function sanitizeRemoteSettingsPatch(patch: unknown): Partial<MonitorSett
   }
   if (raw.cameraFacing === 'environment' || raw.cameraFacing === 'user') {
     clean.cameraFacing = raw.cameraFacing;
+  }
+  if (Array.isArray(raw.roiPolygons)) {
+    clean.roiPolygons = (raw.roiPolygons as unknown[])
+      .filter((poly): poly is { x: number; y: number }[] => Array.isArray(poly))
+      .map((poly) =>
+        poly
+          .filter(
+            (pt): pt is { x: number; y: number } =>
+              Boolean(pt) &&
+              typeof pt === 'object' &&
+              typeof (pt as { x?: unknown }).x === 'number' &&
+              typeof (pt as { y?: unknown }).y === 'number',
+          )
+          .map((pt) => ({
+            x: Math.min(1, Math.max(0, pt.x)),
+            y: Math.min(1, Math.max(0, pt.y)),
+          })),
+      )
+      .slice(0, 5);
   }
   return clean;
 }

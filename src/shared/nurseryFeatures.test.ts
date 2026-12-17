@@ -17,6 +17,7 @@ test('sanitizeRemoteSettingsPatch validates and clamps monitor settings updates'
     resolution: 'low',
     frameRateMode: 'fixed30',
     cameraFacing: 'user',
+    roiPolygons: [[{ x: 0.1, y: 0.2 }, { x: 0.8, y: 0.9 }, { x: 0.1, y: 0.9 }]],
     unknownField: 'evil',
   });
 
@@ -29,6 +30,7 @@ test('sanitizeRemoteSettingsPatch validates and clamps monitor settings updates'
     resolution: 'low',
     frameRateMode: 'fixed30',
     cameraFacing: 'user',
+    roiPolygons: [[{ x: 0.1, y: 0.2 }, { x: 0.8, y: 0.9 }, { x: 0.1, y: 0.9 }]],
   });
 
   const invalid = sanitizeRemoteSettingsPatch({

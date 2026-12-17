@@ -5,6 +5,7 @@ import {
   computeRoiMotionLevel,
   evaluateNurseryAlert,
   filterDetectionsByRoi,
+  filterHeatmapByRoi,
   formatRelativeSeenTime,
   isPointInAnyPolygon,
   isPointInPolygon,
@@ -213,5 +214,28 @@ test('filterDetectionsByRoi and evaluateNurseryAlert with ROI active', () => {
   assert.equal(zoneAlert?.kind, 'motion');
   assert.equal(zoneAlert?.label, 'Zone movement detected');
   assert.ok(zoneAlert?.valueText.includes('in zone'));
+});
+
+test('filterHeatmapByRoi zeroes out bins outside active ROI polygons', () => {
+  const cribZone = [
+    { x: 0, y: 0 },
+    { x: 0.5, y: 0 },
+    { x: 0.5, y: 0.5 },
+    { x: 0, y: 0.5 },
+  ];
+
+  // 4x4 grid: index 0 is at (0.125, 0.125) inside zone, index 15 is at (0.875, 0.875) outside zone
+  const heatmap = {
+    cols: 4,
+    rows: 4,
+    bins: new Array(16).fill(0),
+  };
+  heatmap.bins[0] = 180;
+  heatmap.bins[15] = 220;
+
+  const filtered = filterHeatmapByRoi(heatmap, [cribZone]);
+  assert.ok(filtered);
+  assert.equal(filtered.bins[0], 180, 'Expected inside bin to be preserved');
+  assert.equal(filtered.bins[15], 0, 'Expected outside bin to be zeroed out');
 });
 

@@ -245,6 +245,7 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
           sourceWidth={frameWidth}
           sourceHeight={frameHeight}
           detections={filteredDetections}
+          roiPolygons={settings.roiPolygons}
           paused={dimmed}
           data-testid="monitor-canvas"
         />
