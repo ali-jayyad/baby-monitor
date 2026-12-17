@@ -3058,7 +3058,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           <button
             type="button"
             aria-pressed={showBoxes}
-            onClick={() => setShowBoxes((v) => !v)}
+            onClick={() => {
+              const next = !showBoxes;
+              setShowBoxes(next);
+              void sendRemoteSettingsPatch({ detectionEnabled: next });
+            }}
             className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between min-h-[160px] ${
               showBoxes
                 ? 'bg-[#E5F3FF] border-[#BBE0FC] hover:border-[#95CEF9] shadow-[0_8px_22px_-12px_rgba(45,127,196,0.22)]'
@@ -3185,7 +3189,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           <button
             type="button"
             aria-pressed={showHeatmap}
-            onClick={() => setShowHeatmap((v) => !v)}
+            onClick={() => {
+              const next = !showHeatmap;
+              setShowHeatmap(next);
+              void sendRemoteSettingsPatch({ motionHeatmapEnabled: next });
+            }}
             className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between min-h-[160px] ${
               showHeatmap
                 ? 'bg-[#F2EDFD] border-[#D9CCF5] hover:border-[#C2B0ED] shadow-[0_8px_22px_-12px_rgba(92,66,166,0.2)]'

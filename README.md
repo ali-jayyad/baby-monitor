@@ -2,6 +2,8 @@
 
 Local Nest turns any spare phone, tablet, or laptop into a private nursery camera and lets you watch live from another browser—without cloud video storage, accounts, or subscriptions. AI person detection, motion analysis, and audio metering all run locally on your camera device using **YOLO26n** (`onnxruntime-web` via WebGPU or WASM), and live video/audio streams directly peer-to-peer over **WebRTC**.
 
+> 🚀 **Run the App Instantly:** [Access Local Nest Live](https://ais-pre-42i6i46amtl3x5bgxuwwnt-938186167025.asia-northeast1.run.app)
+
 ---
 
 ## Key Features
@@ -49,24 +51,3 @@ Local Nest is built from the ground up with a **"Zero-Cloud Video, Zero-Subscrip
    - **State Machine Protection:** Signaling handshakes follow a strict, unbypassable state machine (`joining → offered → answered → connected`) with strict payload size limits and type validation.
 5. **Instant Remote Revocation:**
    - You maintain absolute control from the Monitor screen: you can view active paired devices and revoke access or disconnect any viewer instantly with a single tap.
-
----
-
-## Running Locally & Deploying to GitHub Pages
-
-### Local Development
-```bash
-npm install
-npm run dev
-```
-
-### Static Production Build
-```bash
-npm run build
-```
-
-### Automatic GitHub Pages Hosting
-This repository includes `.github/workflows/deploy-pages.yml`:
-1. Push to a public GitHub repository on `main` (or `master`).
-2. In your repository, go to **Settings → Pages** and set **Source** to **GitHub Actions**.
-3. The workflow automatically configures `VITE_BASE_PATH` for your repository (`/` for `<username>.github.io` or `/<repo-name>/` for project repos), builds `dist/`, and deploys it to GitHub Pages over HTTPS.
