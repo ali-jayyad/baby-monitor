@@ -2,7 +2,7 @@
 
 Local Nest turns any spare phone, tablet, or laptop into a private nursery camera and lets you watch live from another browser—without cloud video storage, accounts, or subscriptions. AI person detection, motion analysis, and audio metering all run locally on your camera device using **YOLO26n** (`onnxruntime-web` via WebGPU or WASM), and live video/audio streams directly peer-to-peer over **WebRTC**.
 
-> 🚀 **Run the App Instantly:** [Access Local Nest Live](https://ais-pre-42i6i46amtl3x5bgxuwwnt-938186167025.asia-northeast1.run.app)
+> 🚀 **Run the App Instantly:** [Access Local Nest Live](https://ali-jayyad.github.io/baby-monitor/)
 
 ---
 
