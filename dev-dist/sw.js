@@ -74,7 +74,11 @@ define(['./workbox-69ea122c'], (function (workbox) { 'use strict';
 	workbox.registerRoute(({
 	  request,
 	  url
-	}) => !url.searchParams.has("offline_dl") && (request.mode === "navigate" || url.pathname === "/" || url.pathname === "/index.html"), new workbox.NetworkFirst({
+	}) => {
+	  if (url.searchParams.has("offline_dl")) return false;
+	  const scopePath = new URL("./", self.location.href).pathname;
+	  return request.mode === "navigate" || url.pathname === scopePath || url.pathname === `${scopePath}index.html` || url.pathname === "/";
+	}, new workbox.NetworkFirst({
 	  "cacheName": "local-nest-offline-v1",
 	  "networkTimeoutSeconds": 3,
 	  plugins: [new workbox.ExpirationPlugin({
@@ -86,7 +90,11 @@ define(['./workbox-69ea122c'], (function (workbox) { 'use strict';
 	}), 'GET');
 	workbox.registerRoute(({
 	  url
-	}) => !url.searchParams.has("offline_dl") && (url.pathname.startsWith("/models/") || url.pathname.startsWith("/ort/") || url.pathname.startsWith("/src/assets/")), new workbox.CacheFirst({
+	}) => {
+	  if (url.searchParams.has("offline_dl")) return false;
+	  const scopePath = new URL("./", self.location.href).pathname;
+	  return url.pathname.startsWith(`${scopePath}models/`) || url.pathname.startsWith(`${scopePath}ort/`) || url.pathname.startsWith(`${scopePath}src/assets/`);
+	}, new workbox.CacheFirst({
 	  "cacheName": "local-nest-offline-v1",
 	  plugins: [new workbox.ExpirationPlugin({
 	    maxEntries: 32,
@@ -97,7 +105,11 @@ define(['./workbox-69ea122c'], (function (workbox) { 'use strict';
 	}), 'GET');
 	workbox.registerRoute(({
 	  url
-	}) => !url.searchParams.has("offline_dl") && url.origin === self.location.origin && (url.pathname.startsWith("/src/") || url.pathname.startsWith("/node_modules/") || url.pathname.startsWith("/assets/")), new workbox.NetworkFirst({
+	}) => {
+	  if (url.searchParams.has("offline_dl") || url.origin !== self.location.origin) return false;
+	  const scopePath = new URL("./", self.location.href).pathname;
+	  return url.pathname.startsWith(`${scopePath}src/`) || url.pathname.startsWith(`${scopePath}node_modules/`) || url.pathname.startsWith(`${scopePath}assets/`);
+	}, new workbox.NetworkFirst({
 	  "cacheName": "local-nest-offline-v1",
 	  plugins: [new workbox.ExpirationPlugin({
 	    maxEntries: 120,

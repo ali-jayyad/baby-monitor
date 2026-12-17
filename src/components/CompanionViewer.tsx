@@ -1096,6 +1096,17 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     stopTalkHardware();
   }, [stopTalkHardware]);
 
+  const canPushToTalk = transportKind === 'webrtc' && Boolean(rtcTalkSenderRef.current);
+
+  const toggleTalk = useCallback(() => {
+    if (!canPushToTalk) return;
+    if (talking || talkStage === 'connecting') {
+      stopTalking();
+    } else {
+      void startTalking();
+    }
+  }, [canPushToTalk, talking, talkStage, startTalking, stopTalking]);
+
   useEffect(() => {
     if (!talking) return;
     const handleGlobalRelease = () => {
@@ -1342,17 +1353,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     relativeTick,
     Boolean(status?.cameraRunning && (frameMeta?.detections.length ?? 0) > 0),
   );
-  const canPushToTalk = transportKind === 'webrtc' && Boolean(rtcTalkSenderRef.current);
   const linkLabel = transportKind === 'webrtc' ? 'Direct Wi-Fi' : 'Wi-Fi Relay';
-
-  const toggleTalk = useCallback(() => {
-    if (!canPushToTalk) return;
-    if (talking || talkStage === 'connecting') {
-      stopTalking();
-    } else {
-      void startTalking();
-    }
-  }, [canPushToTalk, talking, talkStage, startTalking, stopTalking]);
 
   const renderDisplayPopover = (darkSurface: boolean) => (
     <div
@@ -1676,43 +1677,16 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               type="button"
               disabled={!canPushToTalk}
               aria-pressed={talking}
-              aria-label={talking ? 'Speaking to nursery' : 'Hold to talk to nursery'}
+              aria-label={talking ? 'Stop talking to nursery' : 'Tap to talk to nursery'}
               title={
                 !canPushToTalk
                   ? 'Push-to-talk requires direct WebRTC link'
-                  : 'Press and hold to talk to the monitor phone'
+                  : talking
+                    ? 'Tap to stop talking'
+                    : 'Tap to talk to the monitor phone'
               }
-              onPointerDown={(e) => {
-                if (!canPushToTalk) return;
-                if (e.pointerType === 'mouse' && e.button !== 0) return;
-                e.preventDefault();
-                try {
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                } catch {
-                  // ignore pointer capture error
-                }
-                void startTalking();
-              }}
-              onPointerUp={() => stopTalking()}
-              onPointerCancel={() => stopTalking()}
-              onContextMenu={(e) => e.preventDefault()}
-              onKeyDown={(e) => {
-                if (!canPushToTalk) return;
-                if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
-                  e.preventDefault();
-                  void startTalking();
-                }
-              }}
-              onKeyUp={(e) => {
-                if (e.key === ' ' || e.key === 'Enter') {
-                  e.preventDefault();
-                  stopTalking();
-                }
-              }}
-              onBlur={() => {
-                if (talkWantedRef.current) stopTalking();
-              }}
-              className={`min-w-[44px] h-10 px-3 rounded-full flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap select-none touch-none ${
+              onClick={toggleTalk}
+              className={`min-w-[44px] h-10 px-3 rounded-full flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap select-none ${
                 !canPushToTalk
                   ? 'text-white/25 cursor-not-allowed'
                   : talking
@@ -1722,7 +1696,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             >
               <Mic className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">
-                {talkStage === 'connecting' ? 'Starting…' : talking ? 'Speaking…' : 'Hold to talk'}
+                {talkStage === 'connecting' ? 'Starting…' : talking ? 'Speaking…' : 'Tap to talk'}
               </span>
             </button>
 
@@ -2248,7 +2222,13 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               </div>
               <p className="text-[11px] text-[#566885]">
                 {!canListenAudio
-                  ? 'Wi-Fi relay'
+                  ? transportKind === 'relay'
+                    ? 'Wi-Fi relay'
+                    : !status?.cameraRunning
+                      ? 'Camera in standby'
+                      : status?.settings.audioEnabled === false
+                        ? 'Audio off on monitor'
+                        : 'No microphone'
                   : audioMuted
                     ? 'Muted · tap to listen'
                     : 'Live · tap to mute'}
