@@ -168,19 +168,32 @@ export interface MonitorBatteryStatus {
   updatedAt: number;
 }
 
-export type LullabyTrackId = 'white_noise' | 'rain' | 'shushing' | 'lullaby';
+export type LullabyTrackId =
+  | 'white_noise'
+  | 'rain'
+  | 'shushing'
+  | 'lullaby'
+  | 'twinkle'
+  | 'cradle_harp'
+  | 'moonlight'
+  | 'kalimba';
 
 export interface LullabyTrackInfo {
   id: LullabyTrackId;
   label: string;
   subtitle: string;
+  category: 'lullaby' | 'ambient';
 }
 
 export const LULLABY_TRACKS: readonly LullabyTrackInfo[] = [
-  { id: 'white_noise', label: 'White noise', subtitle: 'Soft fan hum' },
-  { id: 'rain', label: 'Warm rain', subtitle: 'Gentle rainfall' },
-  { id: 'shushing', label: 'Shushing', subtitle: 'Steady hush' },
-  { id: 'lullaby', label: 'Lullaby', subtitle: 'Music box' },
+  { id: 'lullaby', label: 'Brahms Lullaby', subtitle: 'Classic music box', category: 'lullaby' },
+  { id: 'twinkle', label: 'Twinkle Star', subtitle: 'Soft celesta chime', category: 'lullaby' },
+  { id: 'cradle_harp', label: 'Cradle Harp', subtitle: 'Warm plucked arpeggio', category: 'lullaby' },
+  { id: 'moonlight', label: 'Moonlight Waltz', subtitle: 'Slow sleepy chimes', category: 'lullaby' },
+  { id: 'kalimba', label: 'Dream Kalimba', subtitle: 'Cozy thumb piano', category: 'lullaby' },
+  { id: 'white_noise', label: 'White noise', subtitle: 'Soft fan hum', category: 'ambient' },
+  { id: 'rain', label: 'Warm rain', subtitle: 'Gentle rainfall', category: 'ambient' },
+  { id: 'shushing', label: 'Shushing', subtitle: 'Steady hush', category: 'ambient' },
 ];
 
 export interface LullabyState {
@@ -212,13 +225,9 @@ export function sanitizeLullabyCommand(
   if (!cmd || typeof cmd !== 'object') return prev;
   const raw = cmd as Partial<LullabyState>;
 
-  const validTrack =
-    raw.track === 'white_noise' ||
-    raw.track === 'rain' ||
-    raw.track === 'shushing' ||
-    raw.track === 'lullaby'
-      ? raw.track
-      : prev.track;
+  const validTrack = LULLABY_TRACKS.some((t) => t.id === raw.track)
+    ? (raw.track as LullabyTrackId)
+    : prev.track;
 
   const playing = typeof raw.playing === 'boolean' ? raw.playing : prev.playing;
   const volume =

@@ -209,11 +209,19 @@ export function drawRoiPolygonsOnCanvas(
     }
 
     if (poly.length > 0) {
-      const firstPx = offsetX + poly[0].x * drawW;
-      const firstPy = offsetY + poly[0].y * drawH;
-      ctx.fillStyle = '#FFFFFF';
+      const label = `Zone ${idx}`;
       ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText(`Zone ${idx}`, firstPx + 6, firstPy + 6);
+      const tw = ctx.measureText(label).width;
+      const pillW = tw + 10;
+      const pillH = 18;
+      const rawX = offsetX + poly[0].x * drawW + 6;
+      const rawY = offsetY + poly[0].y * drawH + 6;
+      const labelX = Math.max(offsetX + 4, Math.min(offsetX + drawW - pillW - 4, rawX));
+      const labelY = Math.max(offsetY + 4, Math.min(offsetY + drawH - pillH - 4, rawY));
+      ctx.fillStyle = 'rgba(21, 30, 51, 0.82)';
+      ctx.fillRect(labelX, labelY, pillW, pillH);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(label, labelX + 5, labelY + 12.5);
     }
   }
 
@@ -602,8 +610,9 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
     let lastHadOverlay = true;
     let lastW = 0;
     let lastH = 0;
-    let lastRoiPolyCount = -1;
-    let lastRoiPtCount = -1;
+    let lastRoiPolygons: CanvasPreviewProps['roiPolygons'] = undefined;
+    let lastCurrentRoiPoints: CanvasPreviewProps['currentRoiPoints'] = undefined;
+    let lastShowLabels: boolean | undefined = undefined;
 
     const drawOverlayIfDirty = () => {
       if (cancelled) return;
@@ -612,9 +621,10 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
       const live = liveOverlayRef.current;
       const fallback = latestPropsRef.current;
       const version = live?.version ?? 0;
-      const roiPolyCount = fallback.roiPolygons?.length ?? 0;
-      const roiPtCount = fallback.currentRoiPoints?.length ?? 0;
-      const roiChanged = roiPolyCount !== lastRoiPolyCount || roiPtCount !== lastRoiPtCount;
+      const roiChanged =
+        fallback.roiPolygons !== lastRoiPolygons ||
+        fallback.currentRoiPoints !== lastCurrentRoiPoints ||
+        fallback.showLabels !== lastShowLabels;
 
       if (
         resized ||
@@ -626,8 +636,9 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
         lastDrawnVersion = version;
         lastW = cssW;
         lastH = cssH;
-        lastRoiPolyCount = roiPolyCount;
-        lastRoiPtCount = roiPtCount;
+        lastRoiPolygons = fallback.roiPolygons;
+        lastCurrentRoiPoints = fallback.currentRoiPoints;
+        lastShowLabels = fallback.showLabels;
 
         const dets = live ? live.detections : fallback.detections;
         const heat = live ? live.motionHeatmap : fallback.motionHeatmap;
@@ -791,15 +802,16 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
         const ctx = outCanvas.getContext('2d');
         if (!ctx) return false;
         ctx.drawImage(video, 0, 0, outCanvas.width, outCanvas.height);
+        const live = liveOverlayRef?.current;
         drawOverlayOnCanvas(
           ctx,
           outCanvas.width,
           outCanvas.height,
           outCanvas.width,
           outCanvas.height,
-          latestPropsRef.current.detections,
+          live ? live.detections : latestPropsRef.current.detections,
           latestPropsRef.current.showLabels,
-          latestPropsRef.current.motionHeatmap,
+          live ? live.motionHeatmap : latestPropsRef.current.motionHeatmap,
           latestPropsRef.current.roiPolygons,
           latestPropsRef.current.currentRoiPoints,
         );
@@ -897,10 +909,13 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
     const container = containerRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
-    const clickX = e.clientX - rect.left;
-    const clickY = e.clientY - rect.top;
+    const rawClickX = e.clientX - rect.left;
+    const rawClickY = e.clientY - rect.top;
     const canvasW = rect.width;
     const canvasH = rect.height;
+    const effectiveZoom = hasFrame ? (zoom >= 2 ? 2 : zoom >= 1.5 ? 1.5 : 1) : 1;
+    const clickX = canvasW / 2 + (rawClickX - canvasW / 2) / effectiveZoom;
+    const clickY = canvasH / 2 + (rawClickY - canvasH / 2) / effectiveZoom;
 
     const srcW = videoDims.w || sourceWidth || 640;
     const srcH = videoDims.h || sourceHeight || 480;

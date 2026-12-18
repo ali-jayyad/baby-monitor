@@ -141,6 +141,7 @@ function loadSavedSettings(): MonitorSettings {
           ? parsed.minConfidence
           : DEFAULT_MONITOR_SETTINGS.minConfidence,
       ),
+      roiPolygons: sanitizeRemoteSettingsPatch({ roiPolygons: parsed.roiPolygons }).roiPolygons,
     };
   } catch {
     return DEFAULT_MONITOR_SETTINGS;
@@ -1729,13 +1730,17 @@ export function useMonitorController(): MonitorController {
             const effectiveMotionLevel = isRoiActive
               ? computeRoiMotionLevel(motionRes.heatmap, activePolys!, motionRes.motionLevel)
               : motionRes.motionLevel;
+            const roiHasHeat =
+              isRoiActive && effectiveHeatmap
+                ? effectiveHeatmap.bins.some((v) => v >= 10)
+                : nowHasHeat;
 
             latestMotionRef.current = {
               level: effectiveMotionLevel,
               heatmap: effectiveHeatmap,
-              hasHeat: nowHasHeat && effectiveMotionLevel > 0,
+              hasHeat: roiHasHeat,
             };
-            if (hadHeat || nowHasHeat) {
+            if (hadHeat || roiHasHeat) {
               overlayChanged = true;
             }
           }

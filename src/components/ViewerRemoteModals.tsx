@@ -77,7 +77,7 @@ export const LullabyControlModal: React.FC<LullabyControlModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md rounded-[30px] bg-white border border-[#DCEAF8] p-5 sm:p-6 space-y-5 shadow-2xl">
+      <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-[30px] bg-white border border-[#DCEAF8] p-5 sm:p-6 space-y-5 shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <span className="w-9 h-9 rounded-2xl bg-[#F2EDFD] text-[#6F52B8] flex items-center justify-center shrink-0">
@@ -102,32 +102,74 @@ export const LullabyControlModal: React.FC<LullabyControlModalProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
-          {LULLABY_TRACKS.map((item) => {
-            const selected = lullaby.track === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                disabled={disabled || busy}
-                aria-pressed={selected}
-                onClick={() =>
-                  void onUpdate({
-                    track: item.id,
-                    playing: true,
-                  })
-                }
-                className={`text-left rounded-2xl border p-3.5 transition-colors cursor-pointer disabled:opacity-50 ${
-                  selected
-                    ? 'bg-[#F2EDFD] border-[#C2B0ED] text-[#3A286B]'
-                    : 'bg-[#F6FAFF] border-[#DCEAF8] text-[#1D2B44] hover:bg-[#EDF4FC]'
-                }`}
-              >
-                <div className="text-xs font-bold">{item.label}</div>
-                <div className="text-[11px] text-[#566885] mt-0.5">{item.subtitle}</div>
-              </button>
-            );
-          })}
+        <div className="space-y-3.5">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-[#1D2B44]">Lullabies</span>
+              <span className="text-[11px] font-medium text-[#566885]">5 melodies</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {LULLABY_TRACKS.filter((t) => t.category === 'lullaby').map((item, idx, arr) => {
+                const selected = lullaby.track === item.id;
+                const spanFull = arr.length % 2 === 1 && idx === arr.length - 1;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={disabled || busy}
+                    aria-pressed={selected}
+                    onClick={() =>
+                      void onUpdate({
+                        track: item.id,
+                        playing: true,
+                      })
+                    }
+                    className={`text-left rounded-2xl border p-3 transition-colors cursor-pointer disabled:opacity-50 ${
+                      spanFull ? 'col-span-2' : ''
+                    } ${
+                      selected
+                        ? 'bg-[#F2EDFD] border-[#C2B0ED] text-[#3A286B]'
+                        : 'bg-[#F6FAFF] border-[#DCEAF8] text-[#1D2B44] hover:bg-[#EDF4FC]'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">{item.label}</div>
+                    <div className="text-[11px] text-[#566885] mt-0.5">{item.subtitle}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <span className="text-xs font-semibold text-[#1D2B44] block">Soothing sounds</span>
+            <div className="grid grid-cols-3 gap-2">
+              {LULLABY_TRACKS.filter((t) => t.category === 'ambient').map((item) => {
+                const selected = lullaby.track === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={disabled || busy}
+                    aria-pressed={selected}
+                    onClick={() =>
+                      void onUpdate({
+                        track: item.id,
+                        playing: true,
+                      })
+                    }
+                    className={`text-left rounded-2xl border p-2.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                      selected
+                        ? 'bg-[#F2EDFD] border-[#C2B0ED] text-[#3A286B]'
+                        : 'bg-[#F6FAFF] border-[#DCEAF8] text-[#1D2B44] hover:bg-[#EDF4FC]'
+                    }`}
+                  >
+                    <div className="text-xs font-bold leading-tight">{item.label}</div>
+                    <div className="text-[10px] text-[#566885] mt-0.5 leading-tight">{item.subtitle}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         <div className="space-y-2">

@@ -1,12 +1,113 @@
 import type { LullabyTrackId } from '../shared/coco';
 
-// Soft Brahms Lullaby-inspired pentatonic/major melody frequencies (Hz)
-const LULLABY_NOTES = [
-  392.0, 392.0, 493.88, 392.0, 392.0, 493.88,
-  392.0, 493.88, 587.33, 523.25, 493.88, 493.88, 440.0,
-  349.23, 392.0, 440.0, 349.23, 349.23, 392.0, 440.0,
-  349.23, 440.0, 523.25, 493.88, 440.0, 392.0,
-];
+type MelodicLullabyId = 'lullaby' | 'twinkle' | 'cradle_harp' | 'moonlight' | 'kalimba';
+
+interface MelodyPreset {
+  notes: readonly (number | null)[];
+  stepMs: number;
+  decaySec: number;
+  attackSec: number;
+  primaryType: OscillatorType;
+  harmonicType: OscillatorType;
+  harmonicRatio: number;
+  harmonicGain: number;
+  harmonicDecaySec: number;
+  filterHz: number;
+}
+
+const MELODY_PRESETS: Record<MelodicLullabyId, MelodyPreset> = {
+  // Brahms Lullaby (classic gentle music box)
+  lullaby: {
+    notes: [
+      392.0, 392.0, 493.88, null, 392.0, 392.0, 493.88, null,
+      392.0, 493.88, 587.33, 523.25, 493.88, 493.88, 440.0, null,
+      349.23, 392.0, 440.0, 349.23, 349.23, 392.0, 440.0, null,
+      349.23, 440.0, 523.25, 493.88, 440.0, 392.0, null, null,
+    ],
+    stepMs: 740,
+    decaySec: 0.92,
+    attackSec: 0.03,
+    primaryType: 'sine',
+    harmonicType: 'triangle',
+    harmonicRatio: 0.5,
+    harmonicGain: 0.22,
+    harmonicDecaySec: 0.92,
+    filterHz: 2400,
+  },
+  // Twinkle Twinkle Little Star (soft celesta chime in warm mid register)
+  twinkle: {
+    notes: [
+      261.63, 261.63, 392.0, 392.0, 440.0, 440.0, 392.0, null,
+      349.23, 349.23, 329.63, 329.63, 293.66, 293.66, 261.63, null,
+      392.0, 392.0, 349.23, 349.23, 329.63, 329.63, 293.66, null,
+      392.0, 392.0, 349.23, 349.23, 329.63, 329.63, 293.66, null,
+      261.63, 261.63, 392.0, 392.0, 440.0, 440.0, 392.0, null,
+      349.23, 349.23, 329.63, 329.63, 293.66, 293.66, 261.63, null,
+    ],
+    stepMs: 780,
+    decaySec: 1.05,
+    attackSec: 0.025,
+    primaryType: 'sine',
+    harmonicType: 'sine',
+    harmonicRatio: 2,
+    harmonicGain: 0.14,
+    harmonicDecaySec: 0.36,
+    filterHz: 2600,
+  },
+  // Cradle Harp (warm rolling F-major / D-minor arpeggios)
+  cradle_harp: {
+    notes: [
+      174.61, 220.0, 261.63, 349.23, 261.63, 220.0, null, null,
+      196.0, 246.94, 293.66, 392.0, 293.66, 246.94, null, null,
+      220.0, 261.63, 329.63, 440.0, 329.63, 261.63, null, null,
+      233.08, 293.66, 349.23, 261.63, 220.0, 174.61, null, null,
+    ],
+    stepMs: 680,
+    decaySec: 1.45,
+    attackSec: 0.02,
+    primaryType: 'triangle',
+    harmonicType: 'sine',
+    harmonicRatio: 0.5,
+    harmonicGain: 0.35,
+    harmonicDecaySec: 1.45,
+    filterHz: 1350,
+  },
+  // Moonlight Waltz (slow sleepy 3/4 chime progression in G major)
+  moonlight: {
+    notes: [
+      246.94, 293.66, 392.0, 369.99, 293.66, 246.94,
+      261.63, 329.63, 392.0, 293.66, 246.94, 220.0,
+      196.0, 246.94, 293.66, 329.63, 261.63, 220.0,
+      246.94, 293.66, 392.0, 392.0, null, null,
+    ],
+    stepMs: 880,
+    decaySec: 1.55,
+    attackSec: 0.06,
+    primaryType: 'sine',
+    harmonicType: 'sine',
+    harmonicRatio: 0.5,
+    harmonicGain: 0.28,
+    harmonicDecaySec: 1.55,
+    filterHz: 1900,
+  },
+  // Dream Kalimba (cozy woody pentatonic thumb piano)
+  kalimba: {
+    notes: [
+      311.13, 392.0, 466.16, 392.0, 261.63, 311.13, 392.0, 311.13,
+      207.65, 261.63, 311.13, 392.0, 174.61, 207.65, 261.63, 233.08,
+      311.13, 392.0, 466.16, 523.25, 466.16, 392.0, 311.13, null,
+    ],
+    stepMs: 720,
+    decaySec: 0.85,
+    attackSec: 0.015,
+    primaryType: 'sine',
+    harmonicType: 'triangle',
+    harmonicRatio: 1.5,
+    harmonicGain: 0.16,
+    harmonicDecaySec: 0.16,
+    filterHz: 1650,
+  },
+};
 
 function createPinkNoiseBuffer(ctx: AudioContext, seconds = 4): AudioBuffer {
   const length = Math.max(1, Math.floor(ctx.sampleRate * seconds));
@@ -189,42 +290,65 @@ export class LullabySynthPlayer {
         }
       });
     } else {
-      // Music-box lullaby melody
+      // Synthesized lullaby melody matching the selected preset
+      const preset =
+        MELODY_PRESETS[track as MelodicLullabyId] ?? MELODY_PRESETS.lullaby;
+      const warmFilter = ctx.createBiquadFilter();
+      warmFilter.type = 'lowpass';
+      warmFilter.frequency.value = preset.filterHz;
+      warmFilter.Q.value = 0.6;
+      warmFilter.connect(tg);
+      this.stopFns.push(() => {
+        try {
+          warmFilter.disconnect();
+        } catch {
+          // ignore
+        }
+      });
+
       let step = 0;
       const playNote = () => {
         if (!this.playing || !this.ctx || !this.trackGain) return;
-        const now = this.ctx.currentTime;
-        const freq = LULLABY_NOTES[step % LULLABY_NOTES.length];
+        const freq = preset.notes[step % preset.notes.length];
         step += 1;
+        if (freq === null) return;
 
+        const now = this.ctx.currentTime;
         const osc = this.ctx.createOscillator();
-        const sub = this.ctx.createOscillator();
+        const harmonic = this.ctx.createOscillator();
         const noteGain = this.ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq, now);
-        sub.type = 'triangle';
-        sub.frequency.setValueAtTime(freq * 0.5, now);
+        const harmonicGain = this.ctx.createGain();
 
-        const subGain = this.ctx.createGain();
-        subGain.gain.value = 0.22;
+        osc.type = preset.primaryType;
+        osc.frequency.setValueAtTime(freq, now);
+
+        harmonic.type = preset.harmonicType;
+        harmonic.frequency.setValueAtTime(freq * preset.harmonicRatio, now);
+
+        harmonicGain.gain.setValueAtTime(preset.harmonicGain, now);
+        harmonicGain.gain.exponentialRampToValueAtTime(
+          0.001,
+          now + Math.max(0.08, preset.harmonicDecaySec),
+        );
 
         noteGain.gain.setValueAtTime(0.0001, now);
-        noteGain.gain.linearRampToValueAtTime(0.42, now + 0.03);
-        noteGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.88);
+        noteGain.gain.linearRampToValueAtTime(0.42, now + preset.attackSec);
+        noteGain.gain.exponentialRampToValueAtTime(0.0008, now + preset.decaySec);
 
         osc.connect(noteGain);
-        sub.connect(subGain);
-        subGain.connect(noteGain);
-        noteGain.connect(this.trackGain);
+        harmonic.connect(harmonicGain);
+        harmonicGain.connect(noteGain);
+        noteGain.connect(warmFilter);
 
+        const stopAt = now + preset.decaySec + 0.04;
         osc.start(now);
-        sub.start(now);
-        osc.stop(now + 0.92);
-        sub.stop(now + 0.92);
+        harmonic.start(now);
+        osc.stop(stopAt);
+        harmonic.stop(stopAt);
       };
 
       playNote();
-      const timerId = window.setInterval(playNote, 740);
+      const timerId = window.setInterval(playNote, preset.stepMs);
       this.stopFns.push(() => window.clearInterval(timerId));
     }
   }

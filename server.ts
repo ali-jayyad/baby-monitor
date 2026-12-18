@@ -294,6 +294,25 @@ async function startServer() {
           return;
         }
       }
+      if (mount === '/ort') {
+        const ortDistDir = path.resolve(process.cwd(), 'node_modules/onnxruntime-web/dist');
+        const ortRelPath = relPath.replace(/^ort\/+/, '');
+        if (ortRelPath) {
+          const ortCandidate = path.resolve(ortDistDir, ortRelPath);
+          if (
+            ortCandidate.startsWith(ortDistDir + path.sep) &&
+            fs.existsSync(ortCandidate) &&
+            fs.statSync(ortCandidate).isFile()
+          ) {
+            const ext = path.extname(ortCandidate).toLowerCase();
+            const mime = binaryMimeByExt[ext] || 'application/octet-stream';
+            res.setHeader('Content-Type', mime);
+            res.setHeader('Cache-Control', 'no-cache');
+            res.sendFile(ortCandidate);
+            return;
+          }
+        }
+      }
       res.status(404).type('text/plain').send('Offline asset not found.');
     });
   }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_LULLABY_STATE,
+  LULLABY_TRACKS,
   sanitizeLullabyCommand,
   sanitizeRemoteSettingsPatch,
 } from './coco';
@@ -42,6 +43,19 @@ test('sanitizeRemoteSettingsPatch validates and clamps monitor settings updates'
 });
 
 test('sanitizeLullabyCommand manages track, volume bounds, and sleep timer deadlines', () => {
+  const lullabyMelodies = LULLABY_TRACKS.filter((t) => t.category === 'lullaby');
+  assert.equal(lullabyMelodies.length, 5);
+
+  for (const track of lullabyMelodies) {
+    const selected = sanitizeLullabyCommand(
+      { playing: true, track: track.id },
+      DEFAULT_LULLABY_STATE,
+      100_000,
+    );
+    assert.equal(selected.track, track.id);
+    assert.equal(selected.playing, true);
+  }
+
   const started = sanitizeLullabyCommand(
     { playing: true, track: 'rain', volume: 2.5, timerMinutes: 15 },
     DEFAULT_LULLABY_STATE,
@@ -52,6 +66,14 @@ test('sanitizeLullabyCommand manages track, volume bounds, and sleep timer deadl
   assert.equal(started.volume, 1);
   assert.equal(started.timerMinutes, 15);
   assert.equal(started.endsAt, 100_000 + 15 * 60_000);
+
+  // Unknown track ID falls back cleanly to previous track
+  const invalidTrack = sanitizeLullabyCommand(
+    { track: 'nonexistent_track' as never },
+    started,
+    120_000,
+  );
+  assert.equal(invalidTrack.track, 'rain');
 
   // Adjusting volume while playing preserves existing timer deadline
   const volChange = sanitizeLullabyCommand({ volume: 0.01 }, started, 150_000);

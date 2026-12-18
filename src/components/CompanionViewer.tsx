@@ -136,8 +136,6 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const [roiPolygons, setRoiPolygons] = useState<{ x: number; y: number }[][]>([]);
   const roiPolygonsRef = useRef(roiPolygons);
   roiPolygonsRef.current = roiPolygons;
-  const roiModeEnabledRef = useRef(roiModeEnabled);
-  roiModeEnabledRef.current = roiModeEnabled;
   const [currentRoiPoints, setCurrentRoiPoints] = useState<{ x: number; y: number }[]>([]);
   const [lastPersonSeenAt, setLastPersonSeenAt] = useState<number | null>(null);
   const [relativeTick, setRelativeTick] = useState(() => Date.now());
@@ -425,7 +423,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     const latest = latestMetaRef.current;
     if (!latest) return;
     const activePolys = roiPolygons.filter((p) => p.length >= 3);
-    const isRoiActive = roiModeEnabled && activePolys.length > 0;
+    const isRoiActive = activePolys.length > 0;
     const rawDets = showBoxes ? latest.detections : [];
     const filteredDets =
       isRoiActive && latest.width > 0 && latest.height > 0
@@ -443,7 +441,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       height: latest.height,
       version: viewerOverlayVersionRef.current,
     };
-  }, [showBoxes, showHeatmap, roiModeEnabled, roiPolygons]);
+  }, [showBoxes, showHeatmap, roiPolygons]);
 
   useEffect(() => {
     if (!displayMenuOpen) return;
@@ -471,7 +469,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
 
   useEffect(() => {
     const activeRoiPolygons = roiPolygons.filter((p) => p.length >= 3);
-    const isRoiFilterActive = roiModeEnabled && activeRoiPolygons.length > 0;
+    const isRoiFilterActive = activeRoiPolygons.length > 0;
     const count =
       isRoiFilterActive && frameMeta && (frameMeta.width ?? 0) > 0 && (frameMeta.height ?? 0) > 0
         ? filterDetectionsByRoi(frameMeta.detections, activeRoiPolygons, frameMeta.width, frameMeta.height).length
@@ -481,7 +479,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       setLastPersonSeenAt(now);
       setRelativeTick(now);
     }
-  }, [status?.cameraRunning, frameMeta, roiModeEnabled, roiPolygons]);
+  }, [status?.cameraRunning, frameMeta, roiPolygons]);
 
   useEffect(() => {
     if (!token || lastPersonSeenAt === null) return;
@@ -578,7 +576,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     if (!token || !status?.cameraRunning || !frameMeta) return;
 
     const activeRoiPolygons = roiPolygons.filter((p) => p.length >= 3);
-    const isRoiFilterActive = roiModeEnabled && activeRoiPolygons.length > 0;
+    const isRoiFilterActive = activeRoiPolygons.length > 0;
 
     const effectiveMotionLevel = isRoiFilterActive
       ? computeRoiMotionLevel(frameMeta.motionHeatmap, activeRoiPolygons, 0)
@@ -638,7 +636,6 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     status?.cameraRunning,
     frameMeta,
     alertsEnabled,
-    roiModeEnabled,
     roiPolygons,
     commitActivityLog,
     playAlertChime,
@@ -959,7 +956,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 latestMetaRef.current = payload;
                 const flags = displayFlagsRef.current;
                 const activePolys = roiPolygonsRef.current.filter((p) => p.length >= 3);
-                const isRoiActive = roiModeEnabledRef.current && activePolys.length > 0;
+                const isRoiActive = activePolys.length > 0;
                 const rawDets = flags.showBoxes ? payload.detections : [];
                 const filteredDets =
                   isRoiActive && payload.width > 0 && payload.height > 0
@@ -979,7 +976,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 };
 
                 const now = performance.now();
-                const detCount = payload.detections.length;
+                const detCount = filteredDets.length;
                 const shouldSyncUi =
                   lastMetaUiSyncRef.current === 0 ||
                   detCount !== lastDetCountRef.current ||
@@ -1697,23 +1694,43 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   };
 
   const initializedRoiFromMonitorRef = useRef(false);
-  useEffect(() => {
-    if (initializedRoiFromMonitorRef.current) return;
-    if (status?.settings.roiPolygons && status.settings.roiPolygons.length > 0) {
-      initializedRoiFromMonitorRef.current = true;
-      setRoiPolygons(status.settings.roiPolygons);
-    }
-  }, [status?.settings.roiPolygons]);
-
   const lastSyncedRoiRef = useRef<string>('');
+  const lastMonitorDetectionEnabledRef = useRef<boolean | null>(null);
+  const lastMonitorHeatmapEnabledRef = useRef<boolean | null>(null);
+
   useEffect(() => {
-    if (!token) return;
-    const active = roiModeEnabled ? roiPolygons.filter((p) => p.length >= 3) : [];
+    const monSettings = status?.settings;
+    if (!monSettings || remoteSettingsInFlightRef.current) return;
+
+    if (monSettings.detectionEnabled !== lastMonitorDetectionEnabledRef.current) {
+      lastMonitorDetectionEnabledRef.current = monSettings.detectionEnabled;
+      setShowBoxes(monSettings.detectionEnabled);
+    }
+    if (monSettings.motionHeatmapEnabled !== lastMonitorHeatmapEnabledRef.current) {
+      lastMonitorHeatmapEnabledRef.current = monSettings.motionHeatmapEnabled;
+      setShowHeatmap(monSettings.motionHeatmapEnabled);
+    }
+
+    const incomingRoi = (monSettings.roiPolygons ?? []).filter((p) => p.length >= 3);
+    const serialized = JSON.stringify(incomingRoi);
+    if (!initializedRoiFromMonitorRef.current) {
+      initializedRoiFromMonitorRef.current = true;
+      lastSyncedRoiRef.current = serialized;
+      setRoiPolygons(incomingRoi);
+    } else if (!roiModeEnabled && serialized !== lastSyncedRoiRef.current) {
+      lastSyncedRoiRef.current = serialized;
+      setRoiPolygons(incomingRoi);
+    }
+  }, [status?.settings, roiModeEnabled]);
+
+  useEffect(() => {
+    if (!token || !initializedRoiFromMonitorRef.current) return;
+    const active = roiPolygons.filter((p) => p.length >= 3);
     const serialized = JSON.stringify(active);
     if (serialized === lastSyncedRoiRef.current) return;
     lastSyncedRoiRef.current = serialized;
     void sendRemoteSettingsPatch({ roiPolygons: active });
-  }, [roiPolygons, roiModeEnabled, token]);
+  }, [roiPolygons, token]);
 
   const handleSnapshot = async () => {
     if (!captureActionRef.current) return;
@@ -1924,6 +1941,13 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     setTalkError(null);
     setTalkNotice(null);
     setDisplayMenuOpen(false);
+    setRoiModeEnabled(false);
+    setRoiPolygons([]);
+    setCurrentRoiPoints([]);
+    initializedRoiFromMonitorRef.current = false;
+    lastSyncedRoiRef.current = '';
+    lastMonitorDetectionEnabledRef.current = null;
+    lastMonitorHeatmapEnabledRef.current = null;
     setLastPersonSeenAt(null);
     currentBitmapRef.current?.close();
     currentBitmapRef.current = null;
@@ -2109,7 +2133,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const soundLevel = frameMeta?.soundLevel ?? status?.soundLevel ?? 0;
   const rawMotionLevel = frameMeta?.motionLevel ?? 0;
   const activeRoiPolygons = roiPolygons.filter((p) => p.length >= 3);
-  const isRoiFilterActive = roiModeEnabled && activeRoiPolygons.length > 0;
+  const isRoiFilterActive = activeRoiPolygons.length > 0;
 
   const rawDetections = showBoxes ? (frameMeta?.detections ?? []) : [];
   const displayedDetections =
@@ -2202,7 +2226,12 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           type="button"
           role="switch"
           aria-checked={showHeatmap}
-          onClick={() => setShowHeatmap((v) => !v)}
+          onClick={() => {
+            const next = !showHeatmap;
+            setShowHeatmap(next);
+            lastMonitorHeatmapEnabledRef.current = next;
+            void sendRemoteSettingsPatch({ motionHeatmapEnabled: next });
+          }}
           className={`w-full min-h-[44px] px-3 rounded-2xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
             darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-[#F6FAFF] text-[#1D2B44]'
           }`}
@@ -2230,7 +2259,12 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           type="button"
           role="switch"
           aria-checked={showBoxes}
-          onClick={() => setShowBoxes((v) => !v)}
+          onClick={() => {
+            const next = !showBoxes;
+            setShowBoxes(next);
+            lastMonitorDetectionEnabledRef.current = next;
+            void sendRemoteSettingsPatch({ detectionEnabled: next });
+          }}
           className={`w-full min-h-[44px] px-3 rounded-2xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
             darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-[#F6FAFF] text-[#1D2B44]'
           }`}
@@ -2282,8 +2316,8 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           role="switch"
           aria-checked={roiModeEnabled}
           onClick={() => {
-            setRoiModeEnabled((v) => !v);
-            setCurrentRoiPoints([]);
+            handleToggleRoiDrawing();
+            setDisplayMenuOpen(false);
           }}
           className={`w-full min-h-[44px] px-3 rounded-2xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
             darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-[#F6FAFF] text-[#1D2B44]'
@@ -2291,11 +2325,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         >
           <span className="flex items-center gap-2">
             <Pentagon className={`w-3.5 h-3.5 ${darkSurface ? 'text-[#7AC4FF]' : 'text-[#49A0E8]'}`} />
-            <span>Detection zones (ROI)</span>
+            <span>Draw detection zones</span>
           </span>
           <span
             className={`font-semibold ${
-              roiModeEnabled
+              roiModeEnabled || activeRoiPolygons.length > 0
                 ? darkSurface
                   ? 'text-[#7AC4FF]'
                   : 'text-[#1B639E]'
@@ -2304,7 +2338,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                   : 'text-[#91A1BA]'
             }`}
           >
-            {roiModeEnabled ? 'On' : 'Off'}
+            {roiModeEnabled
+              ? 'Drawing'
+              : activeRoiPolygons.length > 0
+                ? `${activeRoiPolygons.length} active`
+                : 'Off'}
           </span>
         </button>
 
@@ -2363,6 +2401,144 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     </div>
   );
 
+  const handleAddRoiPoint = (pt: { x: number; y: number }) => {
+    setCurrentRoiPoints((prev) => {
+      if (prev.length >= 8) return prev;
+      const next = [...prev, pt];
+      if (next.length >= 3) {
+        const first = next[0];
+        const dx = pt.x - first.x;
+        const dy = pt.y - first.y;
+        if (Math.hypot(dx, dy) < 0.08 && next.length >= 4) {
+          const completed = next.slice(0, -1);
+          setRoiPolygons((polyPrev) => {
+            if (polyPrev.length >= 5) return polyPrev;
+            return [...polyPrev, completed];
+          });
+          return [];
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleCloseCurrentRoi = () => {
+    if (currentRoiPoints.length < 3) return;
+    const pendingPoly = currentRoiPoints;
+    setRoiPolygons((polyPrev) =>
+      polyPrev.length >= 5 ? polyPrev : [...polyPrev, pendingPoly],
+    );
+    setCurrentRoiPoints([]);
+  };
+
+  const handleUndoRoiPoint = () => {
+    setCurrentRoiPoints((prev) => prev.slice(0, -1));
+  };
+
+  const handleRemoveRoiZone = (index: number) => {
+    setRoiPolygons((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleResetRoi = () => {
+    setRoiPolygons([]);
+    setCurrentRoiPoints([]);
+  };
+
+  const handleDoneRoi = () => {
+    if (currentRoiPoints.length >= 3) {
+      const pendingPoly = currentRoiPoints;
+      setRoiPolygons((polyPrev) =>
+        polyPrev.length >= 5 ? polyPrev : [...polyPrev, pendingPoly],
+      );
+    }
+    setRoiModeEnabled(false);
+    setCurrentRoiPoints([]);
+  };
+
+  const handleToggleRoiDrawing = () => {
+    if (roiModeEnabled) {
+      handleDoneRoi();
+    } else {
+      setRoiModeEnabled(true);
+      setCurrentRoiPoints([]);
+    }
+  };
+
+  const renderRoiDrawingBanner = (fullscreenLayout: boolean) => (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className={
+        fullscreenLayout
+          ? 'fixed top-16 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,680px)] flex flex-col gap-2 bg-[#162035]/92 backdrop-blur-xl border border-white/20 px-4 py-2.5 rounded-2xl text-xs text-white shadow-2xl'
+          : 'absolute top-3 left-3 right-3 z-30 flex flex-col gap-2 bg-[#162035]/92 backdrop-blur-md border border-white/20 px-4 py-2.5 rounded-2xl text-xs text-white shadow-xl'
+      }
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Pentagon className="w-4 h-4 text-[#7AC4FF]" />
+          <span className="font-semibold">
+            Draw Detection Zones ({activeRoiPolygons.length}/5 zones)
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {currentRoiPoints.length >= 3 && (
+            <button
+              type="button"
+              onClick={handleCloseCurrentRoi}
+              className="px-3 py-1.5 rounded-full bg-[#49A0E8] hover:bg-[#368CD6] text-white font-semibold transition-colors cursor-pointer"
+            >
+              Close zone
+            </button>
+          )}
+          {currentRoiPoints.length > 0 && (
+            <button
+              type="button"
+              onClick={handleUndoRoiPoint}
+              className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white font-semibold transition-colors cursor-pointer"
+            >
+              Undo point
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleResetRoi}
+            className="px-3 py-1.5 rounded-full bg-red-500/20 hover:bg-red-500/30 text-red-200 font-semibold transition-colors cursor-pointer flex items-center gap-1"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Reset</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDoneRoi}
+            className="px-3.5 py-1.5 rounded-full bg-[#49A0E8] hover:bg-[#368CD6] text-white font-bold transition-colors cursor-pointer"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+
+      {activeRoiPolygons.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/10">
+          <span className="text-[11px] text-white/65 mr-1">Active zones:</span>
+          {roiPolygons.map((poly, idx) =>
+            poly.length >= 3 ? (
+              <button
+                key={`zone-chip-${idx}`}
+                type="button"
+                onClick={() => handleRemoveRoiZone(idx)}
+                title={`Remove Zone ${idx + 1}`}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-red-500/25 text-[11px] font-semibold text-white hover:text-red-100 transition-colors cursor-pointer"
+              >
+                <span>Zone {idx + 1}</span>
+                <X className="w-3 h-3" />
+              </button>
+            ) : null,
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   if (isFullscreen) {
     return (
       <div
@@ -2389,6 +2565,10 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           renderRevision={renderRevision}
           roiModeEnabled={roiModeEnabled}
           roiPolygons={roiPolygons}
+          currentRoiPoints={currentRoiPoints}
+          onAddRoiPoint={handleAddRoiPoint}
+          onResetRoi={handleResetRoi}
+          onUndoRoiPoint={handleUndoRoiPoint}
           fullViewport
           emptyTitle={status?.cameraRunning ? 'Waiting for first frame…' : 'Camera in standby'}
           emptySubtitle={
@@ -2399,10 +2579,12 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           data-testid="companion-canvas"
         />
 
+        {roiModeEnabled && renderRoiDrawingBanner(true)}
+
         {/* Subtle top-left parent-friendly live status HUD */}
         <div
           className={`fixed top-4 left-4 z-50 flex items-center gap-2 rounded-full bg-[#162035]/82 backdrop-blur-xl border border-white/15 px-4 py-2 text-xs text-white transition-opacity duration-200 ${
-            hudVisible || displayMenuOpen || linkHealth !== 'connected'
+            hudVisible || displayMenuOpen || roiModeEnabled || linkHealth !== 'connected'
               ? 'opacity-100'
               : 'opacity-0 pointer-events-none'
           }`}
@@ -2480,7 +2662,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         <div
           ref={fsDisplayMenuRef}
           className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2.5 transition-opacity duration-200 ${
-            hudVisible || displayMenuOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            hudVisible || displayMenuOpen || roiModeEnabled ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         >
           {displayMenuOpen && renderDisplayPopover(true)}
@@ -2581,6 +2763,34 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             >
               <Flashlight className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">{status?.torchOn ? 'Light on' : 'Light'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDisplayMenuOpen(false);
+                handleToggleRoiDrawing();
+              }}
+              aria-pressed={roiModeEnabled}
+              aria-label={roiModeEnabled ? 'Stop drawing detection zones' : 'Draw or edit detection zones'}
+              title={roiModeEnabled ? 'Finish drawing zones' : 'Draw or edit detection zones'}
+              className={`min-w-[44px] h-10 px-3 rounded-full flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                roiModeEnabled
+                  ? 'bg-[#49A0E8]/35 text-[#B4DEFF] border border-[#7AC4FF]/45'
+                  : activeRoiPolygons.length > 0
+                    ? 'bg-white/12 text-[#B4DEFF] hover:bg-white/18'
+                    : 'text-white/80 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <Pentagon className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">
+                {roiModeEnabled ? 'Drawing' : 'Zones'}
+              </span>
+              {activeRoiPolygons.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-[#49A0E8]/35 text-[#B4DEFF] font-bold text-[10px]">
+                  {activeRoiPolygons.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -2833,33 +3043,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             roiModeEnabled={roiModeEnabled}
             roiPolygons={roiPolygons}
             currentRoiPoints={currentRoiPoints}
-            onAddRoiPoint={(pt) => {
-              setCurrentRoiPoints((prev) => {
-                if (prev.length >= 8) return prev;
-                const next = [...prev, pt];
-                if (next.length >= 3) {
-                  const first = next[0];
-                  const dx = pt.x - first.x;
-                  const dy = pt.y - first.y;
-                  if (Math.hypot(dx, dy) < 0.08 && next.length >= 4) {
-                    const completed = next.slice(0, -1);
-                    setRoiPolygons((polyPrev) => {
-                      if (polyPrev.length >= 5) return polyPrev;
-                      return [...polyPrev, completed];
-                    });
-                    return [];
-                  }
-                }
-                return next;
-              });
-            }}
-            onResetRoi={() => {
-              setRoiPolygons([]);
-              setCurrentRoiPoints([]);
-            }}
-            onUndoRoiPoint={() => {
-              setCurrentRoiPoints((prev) => prev.slice(0, -1));
-            }}
+            onAddRoiPoint={handleAddRoiPoint}
+            onResetRoi={handleResetRoi}
+            onUndoRoiPoint={handleUndoRoiPoint}
             emptyTitle={status?.cameraRunning ? 'Waiting for first frame…' : 'Camera in standby'}
             emptySubtitle={
               status?.cameraRunning
@@ -2915,63 +3101,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           </div>
 
           {/* ROI Drawing Overlay Banner */}
-          {roiModeEnabled && (
-            <div className="absolute top-3 left-3 right-3 z-30 flex flex-wrap items-center justify-between gap-2 bg-[#162035]/92 backdrop-blur-md border border-white/20 px-4 py-2.5 rounded-2xl text-xs text-white shadow-xl">
-              <div className="flex items-center gap-2">
-                <Pentagon className="w-4 h-4 text-[#7AC4FF]" />
-                <span className="font-semibold">
-                  Draw Detection Zones ({activeRoiPolygons.length}/5 zones)
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {currentRoiPoints.length >= 3 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRoiPolygons((polyPrev) => {
-                        if (polyPrev.length >= 5) return polyPrev;
-                        return [...polyPrev, currentRoiPoints];
-                      });
-                      setCurrentRoiPoints([]);
-                    }}
-                    className="px-3 py-1.5 rounded-full bg-[#49A0E8] hover:bg-[#368CD6] text-white font-semibold transition-colors cursor-pointer"
-                  >
-                    Close zone
-                  </button>
-                )}
-                {currentRoiPoints.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setCurrentRoiPoints((prev) => prev.slice(0, -1))}
-                    className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white font-semibold transition-colors cursor-pointer"
-                  >
-                    Undo point
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRoiPolygons([]);
-                    setCurrentRoiPoints([]);
-                  }}
-                  className="px-3 py-1.5 rounded-full bg-red-500/20 hover:bg-red-500/30 text-red-200 font-semibold transition-colors cursor-pointer flex items-center gap-1"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Reset</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRoiModeEnabled(false);
-                    setCurrentRoiPoints([]);
-                  }}
-                  className="px-3.5 py-1.5 rounded-full bg-[#49A0E8] hover:bg-[#368CD6] text-white font-bold transition-colors cursor-pointer"
-                >
-                  Done
-                </button>
-              </div>
-            </div>
-          )}
+          {roiModeEnabled && renderRoiDrawingBanner(false)}
         </div>
 
         {/* Clean Action Bar below feed (Redundant audio/talk/fullscreen/display buttons removed) */}
@@ -2980,10 +3110,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             type="button"
             role="switch"
             aria-checked={roiModeEnabled}
-            onClick={() => {
-              setRoiModeEnabled((v) => !v);
-              setCurrentRoiPoints([]);
-            }}
+            onClick={handleToggleRoiDrawing}
             className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
               roiModeEnabled
                 ? 'bg-[#E5F3FF] border-[#BBE0FC] text-[#184C78] shadow-xs'
@@ -3126,6 +3253,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             onClick={() => {
               const next = !showBoxes;
               setShowBoxes(next);
+              lastMonitorDetectionEnabledRef.current = next;
               void sendRemoteSettingsPatch({ detectionEnabled: next });
             }}
             className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between min-h-[160px] ${
@@ -3257,6 +3385,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             onClick={() => {
               const next = !showHeatmap;
               setShowHeatmap(next);
+              lastMonitorHeatmapEnabledRef.current = next;
               void sendRemoteSettingsPatch({ motionHeatmapEnabled: next });
             }}
             className={`text-left rounded-[26px] border p-4.5 sm:p-5 space-y-2.5 transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between min-h-[160px] ${

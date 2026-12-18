@@ -189,6 +189,72 @@ export default defineConfig(() => {
           }
         },
       },
+      // Serves ONNX Runtime Web WASM/MJS files in dev and copies them into dist/ort
+      // at build time so 44MB of duplicate binaries do not need to be committed to Git.
+      {
+        name: 'onnxruntime-web-ort-assets',
+        configureServer(server): void {
+          const ortDistDir = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist');
+          const ortPrefix = `${base}ort/`;
+          const mimeByExt: Record<string, string> = {
+            '.wasm': 'application/wasm',
+            '.mjs': 'text/javascript; charset=utf-8',
+          };
+          server.middlewares.use((req, res, next) => {
+            if (req.method !== 'GET' && req.method !== 'HEAD') {
+              next();
+              return;
+            }
+            const reqPath = (req.url || '/').split('?')[0];
+            if (!reqPath.startsWith(ortPrefix)) {
+              next();
+              return;
+            }
+            const rel = reqPath.slice(ortPrefix.length).replace(/^\/+/, '');
+            if (!rel || rel.includes('..')) {
+              next();
+              return;
+            }
+            const candidate = path.resolve(ortDistDir, rel);
+            if (
+              candidate.startsWith(ortDistDir + path.sep) &&
+              fs.existsSync(candidate) &&
+              fs.statSync(candidate).isFile()
+            ) {
+              const ext = path.extname(candidate).toLowerCase();
+              res.setHeader('Content-Type', mimeByExt[ext] || 'application/octet-stream');
+              res.setHeader('Cache-Control', 'no-cache');
+              fs.createReadStream(candidate).pipe(res);
+              return;
+            }
+            next();
+          });
+        },
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const ortDistDir = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist');
+          const outOrtDir = path.resolve(__dirname, 'dist/ort');
+          const requiredOrtFiles = [
+            'ort-wasm-simd-threaded.wasm',
+            'ort-wasm-simd-threaded.mjs',
+            'ort-wasm-simd-threaded.jsep.wasm',
+            'ort-wasm-simd-threaded.jsep.mjs',
+          ];
+          if (!fs.existsSync(ortDistDir)) {
+            return;
+          }
+          fs.mkdirSync(outOrtDir, {recursive: true});
+          for (const fileName of requiredOrtFiles) {
+            const srcFile = path.join(ortDistDir, fileName);
+            const destFile = path.join(outOrtDir, fileName);
+            if (fs.existsSync(srcFile)) {
+              fs.copyFileSync(srcFile, destFile);
+            }
+          }
+        },
+      },
     ],
     resolve: {
       alias: {
