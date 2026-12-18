@@ -3489,20 +3489,20 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           {roiModeEnabled && renderRoiDrawingBanner(false)}
         </div>
 
-        {/* Clean Action Bar below feed (Redundant audio/talk/fullscreen/display buttons removed) */}
-        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+        {/* Clean Symmetrical Action Bar below feed */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
           <button
             type="button"
             role="switch"
             aria-checked={roiModeEnabled}
             onClick={handleToggleRoiDrawing}
-            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[46px] px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
               roiModeEnabled
                 ? 'bg-[#E5F3FF] border-[#BBE0FC] text-[#184C78] shadow-xs'
                 : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F3F8FF]'
             }`}
           >
-            <Pentagon className={`w-4 h-4 ${roiModeEnabled ? 'text-[#1B639E]' : 'text-[#49A0E8]'}`} />
+            <Pentagon className={`w-4 h-4 shrink-0 ${roiModeEnabled ? 'text-[#1B639E]' : 'text-[#49A0E8]'}`} />
             <span>{roiModeEnabled ? 'Drawing zones' : 'Draw zones'}</span>
             {activeRoiPolygons.length > 0 && (
               <span className="px-1.5 py-0.5 rounded-full bg-[#49A0E8]/20 text-[#1B639E] font-bold text-[10px]">
@@ -3515,16 +3515,16 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             type="button"
             onClick={toggleAlertsWithNotifications}
             aria-pressed={alertsEnabled}
-            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+            className={`min-h-[46px] px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
               alertsEnabled
                 ? 'bg-[#FFF1E6] border-[#F5D3BA] text-[#7A4414]'
                 : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF]'
             }`}
           >
             {alertsEnabled ? (
-              <Bell className="w-4 h-4 text-[#C86E2D]" />
+              <Bell className="w-4 h-4 text-[#C86E2D] shrink-0" />
             ) : (
-              <BellOff className="w-4 h-4 text-[#7586A3]" />
+              <BellOff className="w-4 h-4 text-[#7586A3] shrink-0" />
             )}
             <span>{alertsEnabled ? 'Alerts on' : 'Alerts off'}</span>
           </button>
@@ -3533,13 +3533,13 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             type="button"
             onClick={openNightstand}
             data-testid="viewer-nightstand-btn"
-            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+            className={`min-h-[46px] px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
               nightstandOpen
                 ? 'bg-[#151E33] border-[#2E3C5C] text-white'
                 : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF]'
             }`}
           >
-            <Moon className="w-4 h-4 text-[#49A0E8]" />
+            <Moon className="w-4 h-4 text-[#49A0E8] shrink-0" />
             <span>Nightstand</span>
           </button>
 
@@ -3548,7 +3548,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             onClick={() => void handleTorchToggle()}
             disabled={torchDisabled}
             aria-pressed={Boolean(status?.torchOn)}
-            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-colors ${
+            className={`min-h-[46px] px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
               !status?.cameraRunning || !status?.torchSupported
                 ? 'bg-[#F0F5FB] border-[#DCEAF8] text-[#9AA9C0] cursor-not-allowed'
                 : status.torchOn
@@ -3556,7 +3556,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                   : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF] cursor-pointer'
             }`}
           >
-            <Flashlight className="w-4 h-4" />
+            <Flashlight className="w-4 h-4 shrink-0" />
             <span>{torchBusy ? 'Updating…' : status?.torchOn ? 'Light on' : 'Flashlight'}</span>
           </button>
 
@@ -3568,14 +3568,14 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             }}
             aria-pressed={Boolean(status?.lullaby?.playing)}
             data-testid="viewer-lullaby-btn"
-            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+            className={`min-h-[46px] px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
               status?.lullaby?.playing
                 ? 'bg-[#F2EDFD] border-[#C2B0ED] text-[#3A286B]'
                 : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF]'
             }`}
           >
             <Music
-              className={`w-4 h-4 ${
+              className={`w-4 h-4 shrink-0 ${
                 status?.lullaby?.playing ? 'text-[#6F52B8] animate-pulse' : 'text-[#6F52B8]'
               }`}
             />
@@ -3594,14 +3594,14 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             }}
             disabled={!status}
             data-testid="viewer-remote-monitor-btn"
-            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-colors ${
+            className={`min-h-[46px] px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
               !status
                 ? 'bg-[#F0F5FB] border-[#DCEAF8] text-[#9AA9C0] cursor-not-allowed'
                 : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF] cursor-pointer'
             }`}
           >
-            <SlidersHorizontal className="w-4 h-4 text-[#49A0E8]" />
-            <span>Camera</span>
+            <SlidersHorizontal className="w-4 h-4 text-[#49A0E8] shrink-0" />
+            <span>Camera settings</span>
           </button>
 
           <button
@@ -3609,22 +3609,22 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             onClick={triggerManualReconnect}
             disabled={pairBusy}
             title="Reconnect peer-to-peer link"
-            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-60 ${
+            className={`min-h-[46px] px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-60 ${
               linkHealth !== 'connected'
                 ? 'bg-[#E5F3FF] border-[#BBE0FC] text-[#184C78] hover:bg-[#D5EBFF]'
                 : 'bg-white border-[#D5E6F8] hover:bg-[#F3F8FF] text-[#1D2B44]'
             }`}
           >
-            <RefreshCw className={`w-4 h-4 ${pairBusy ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 shrink-0 ${pairBusy ? 'animate-spin' : ''}`} />
             <span>{pairBusy ? 'Reconnecting…' : 'Reconnect'}</span>
           </button>
 
           <button
             type="button"
             onClick={handleDisconnect}
-            className="min-h-[46px] px-4 py-2.5 rounded-full bg-white border border-[#D5E6F8] hover:bg-[#FFF2F2] hover:text-[#9C2F35] hover:border-[#F5C5C7] text-xs font-semibold text-[#1D2B44] flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+            className="min-h-[46px] px-3.5 py-2 rounded-full bg-white border border-[#D5E6F8] hover:bg-[#FFF2F2] hover:text-[#9C2F35] hover:border-[#F5C5C7] text-xs font-semibold text-[#1D2B44] flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
           >
-            <LogOut className="w-4 h-4" />
+            <LogOut className="w-4 h-4 shrink-0" />
             <span>Disconnect</span>
           </button>
         </div>

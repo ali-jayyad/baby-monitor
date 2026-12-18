@@ -6,13 +6,49 @@ Local Nest turns any spare phone, tablet, or laptop into a private nursery camer
 
 ---
 
+## Mobile Screenshots
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/mobile-monitor.png" width="230" alt="Nursery Monitor running live on mobile" /><br />
+      <sub><b>1. Nursery Monitor (Camera Phone)</b><br />Live crib preview, sound &amp; motion meters, flashlight &amp; dimmer</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/mobile-pairing.png" width="230" alt="Companion QR code and 6-digit pairing on mobile" /><br />
+      <sub><b>2. QR &amp; 6-Digit Pairing</b><br />One-time expiring pairing code &amp; shareable viewer link</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/mobile-viewer-pair.png" width="230" alt="Viewer pairing screen with one-tap reconnect" /><br />
+      <sub><b>3. Viewer Quick Reconnect</b><br />QR scanner, code entry &amp; remembered last camera card</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/mobile-viewer.png" width="230" alt="Connected Parent Viewer live stream on mobile" /><br />
+      <sub><b>4. Companion Live View</b><br />WebRTC P2P feed, person box, PiP, Nightstand &amp; Lullabies</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/mobile-sleep-timeline.png" width="230" alt="Sleep and Activity Insights timeline on mobile" /><br />
+      <sub><b>5. Sleep &amp; Activity Insights</b><br />Quiet sleep total, longest stretch, wake/stir count &amp; timeline bar</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/mobile-nightstand.png" width="230" alt="Nightstand dimmed bedside clock mode on mobile" /><br />
+      <sub><b>6. Nightstand Bedside Mode</b><br />Low-glare clock, VOX audio squelch &amp; auto-wake on cry/motion</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Key Features
 
 - **100% On-Device AI Detection:** Runs YOLO26n (`640×640`) locally in a Web Worker using WebGPU when available or SIMD multi-threaded WASM as fallback.
-- **Motion Heat Map & Nursery Status:** Highlights movement zones on the live feed and summarizes activity (*Quiet*, *Stirring*, *Active*) alongside live visual sound and motion meters.
-- **Bedside Viewer Controls & Push-to-Talk:** Streamlined primary controls (*Listen*, *Hold to talk*, *Alerts*, *Flashlight*, *Full screen*) with display toggles (*Zoom 1x/1.5x/2x*, *Heat map*, *Person boxes*, *Confidence labels*, *Stream stats*, and *Save snapshot*).
+- **Sleep & Activity Insights:** Tracks rolling overnight *Quiet sleep*, *Stirring*, *Active*, and *Crying* stretches locally in browser storage with longest quiet stretch and wake/stir summaries.
+- **Nightstand Mode & VOX Squelch:** Dims the parent viewer into a low-glare bedside clock with customizable VOX noise squelch gating and optional auto-wake to reveal live video when baby stirs or cries.
+- **Bedside Controls, Lullabies & PiP:** Streamlined mobile controls (*Listen*, *Hold to talk*, *Alerts*, *Nightstand*, *Flashlight*, *Lullaby* tracks with sleep timer, *Picture-in-Picture*, *Full screen*, and *Snapshot*) plus custom ROI zones, heat map, person boxes, and 1x/1.5x/2x zoom.
 - **Offline & iPhone Safari Ready:** Downloads the app shell, YOLO26n model, and ONNX runtime (~25–39 MB depending on WASM/WebGPU) into browser storage so it boots and monitors even offline or from iOS Home Screen.
-- **Zero-Account Ephemeral Pairing:** Connect devices in seconds using a rotating 6-digit pairing code, QR scan, or copyable pairing link—temporary Firebase handshake records auto-delete once peer-to-peer streaming starts.
+- **Zero-Account Ephemeral Pairing:** Connect devices in seconds using a rotating 6-digit pairing code, QR scan, or remembered last camera bookmark—temporary Firebase handshake records auto-delete once peer-to-peer streaming starts.
 
 ---
 
@@ -21,15 +57,15 @@ Local Nest turns any spare phone, tablet, or laptop into a private nursery camer
 ### 1. Set Up the Camera Device (**Monitor** tab)
 1. Open the app in Safari (iOS) or Chrome/Edge/Firefox on the device watching the room.
 2. *(Optional for iPhone offline use)* Tap **Download offline files** under **Offline storage & iPhone app**, then use Safari's **Share → Add to Home Screen**.
-3. Tap **Start Monitor** and grant camera (and microphone if you want audio levels/listen-in) permission.
-4. Keep the Monitor device plugged in and open on screen; the app creates a temporary 6-digit pairing code and QR code.
+3. Tap **Start monitor** and grant camera (and microphone if you want audio levels/listen-in) permission.
+4. Keep the Monitor device plugged in and tap **Dim screen** to lower glow while keeping the camera active; open **Companion** to reveal the temporary 6-digit pairing code and QR code.
 
 ### 2. Connect From Your Phone (**Viewer** tab)
 1. Open the same app URL on your second phone or laptop.
-2. Switch to **Viewer** and either **Scan QR Code**, enter the **6-digit code**, or paste the pairing link.
-3. Once connected, tap **Listen** to unmute nursery audio, press and hold **Hold to talk** to speak to the camera phone, toggle **Alerts** for bedside chime/notifications on sound or person detection, or tap **Flashlight** to remotely illuminate the room (on supported mobile cameras).
+2. Switch to **Viewer** and either **Scan QR code**, enter the **6-digit pairing code**, or tap the remembered **Reconnect to last camera** card.
+3. Once connected, tap **Room sound** to listen (with optional VOX squelch), tap/hold **Push to talk**, toggle **Alerts** for bedside chimes and browser notifications, launch **Nightstand** beside your bed, or control soothing **Lullaby** audio and **Flashlight** remotely.
 
-> **Network tip:** Pairing works across devices on the same Wi-Fi and across different networks when NAT allows direct WebRTC P2P (via STUN). Strict corporate/carrier symmetric NATs or Wi-Fi AP client isolation may block direct P2P without a TURN relay.
+> **Network tip:** Pairing works directly peer-to-peer over WebRTC STUN across the same Wi-Fi and networks where NAT traversal is permitted.
 
 ---
 
