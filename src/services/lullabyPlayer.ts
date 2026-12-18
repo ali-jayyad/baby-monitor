@@ -128,7 +128,8 @@ function createPinkNoiseBuffer(ctx: AudioContext, seconds = 4): AudioBuffer {
     b3 = 0.86650 * b3 + white * 0.3104856;
     b4 = 0.55000 * b4 + white * 0.5329522;
     b5 = -0.7616 * b5 - white * 0.0168980;
-    data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.08;
+    const raw = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.24;
+    data[i] = Math.max(-0.98, Math.min(0.98, raw));
     b6 = white * 0.115926;
   }
   return buffer;
@@ -136,6 +137,7 @@ function createPinkNoiseBuffer(ctx: AudioContext, seconds = 4): AudioBuffer {
 
 export class LullabySynthPlayer {
   private ctx: AudioContext | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private trackGain: GainNode | null = null;
   private stopFns: Array<() => void> = [];
@@ -158,9 +160,9 @@ export class LullabySynthPlayer {
   }
 
   private effectiveGain(): number {
-    // Keep peak speaker output gentle on phones & avoid mic saturation
-    const base = Math.max(0.02, Math.min(1, this.targetVolume)) * 0.55;
-    return this.ducked ? base * 0.18 : base;
+    // Allow full speaker loudness at 100% while soft compressor prevents harsh clipping
+    const base = Math.max(0.03, Math.min(1, this.targetVolume)) * 1.15;
+    return this.ducked ? base * 0.15 : base;
   }
 
   async prime(): Promise<void> {
@@ -201,10 +203,19 @@ export class LullabySynthPlayer {
 
     this.teardownNodes();
 
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-10, ctx.currentTime);
+    compressor.knee.setValueAtTime(12, ctx.currentTime);
+    compressor.ratio.setValueAtTime(6, ctx.currentTime);
+    compressor.attack.setValueAtTime(0.003, ctx.currentTime);
+    compressor.release.setValueAtTime(0.12, ctx.currentTime);
+    compressor.connect(ctx.destination);
+    this.compressor = compressor;
+
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.0001, ctx.currentTime);
-    master.gain.linearRampToValueAtTime(this.effectiveGain(), ctx.currentTime + 0.8);
-    master.connect(ctx.destination);
+    master.gain.linearRampToValueAtTime(this.effectiveGain(), ctx.currentTime + 0.5);
+    master.connect(compressor);
     this.masterGain = master;
 
     const tg = ctx.createGain();
@@ -222,13 +233,15 @@ export class LullabySynthPlayer {
       src.loop = true;
 
       if (track === 'white_noise') {
+        tg.gain.value = 1.35;
         const lp = ctx.createBiquadFilter();
         lp.type = 'lowpass';
-        lp.frequency.value = 720;
+        lp.frequency.value = 820;
         lp.Q.value = 0.7;
         src.connect(lp);
         lp.connect(tg);
       } else if (track === 'rain') {
+        tg.gain.value = 1.45;
         const bp = ctx.createBiquadFilter();
         bp.type = 'bandpass';
         bp.frequency.value = 1250;
@@ -241,7 +254,7 @@ export class LullabySynthPlayer {
         const lfo = ctx.createOscillator();
         const lfoGain = ctx.createGain();
         lfo.frequency.value = 0.14;
-        lfoGain.gain.value = 0.18;
+        lfoGain.gain.value = 0.22;
         lfo.connect(lfoGain);
         lfoGain.connect(tg.gain);
         lfo.start();
@@ -262,8 +275,8 @@ export class LullabySynthPlayer {
         const bp = ctx.createBiquadFilter();
         bp.type = 'bandpass';
         bp.frequency.value = 1900;
-        bp.Q.value = 1.4;
-        tg.gain.setValueAtTime(0.08, ctx.currentTime);
+        bp.Q.value = 1.25;
+        tg.gain.setValueAtTime(0.12, ctx.currentTime);
         src.connect(bp);
         bp.connect(tg);
 
@@ -271,9 +284,9 @@ export class LullabySynthPlayer {
           if (!this.playing || !this.ctx || !this.trackGain) return;
           const now = this.ctx.currentTime;
           this.trackGain.gain.cancelScheduledValues(now);
-          this.trackGain.gain.setValueAtTime(0.05, now);
-          this.trackGain.gain.linearRampToValueAtTime(1.15, now + 0.18);
-          this.trackGain.gain.exponentialRampToValueAtTime(0.06, now + 0.92);
+          this.trackGain.gain.setValueAtTime(0.08, now);
+          this.trackGain.gain.linearRampToValueAtTime(1.5, now + 0.18);
+          this.trackGain.gain.exponentialRampToValueAtTime(0.09, now + 0.92);
         };
         triggerShush();
         const timerId = window.setInterval(triggerShush, 1450);
@@ -332,7 +345,7 @@ export class LullabySynthPlayer {
         );
 
         noteGain.gain.setValueAtTime(0.0001, now);
-        noteGain.gain.linearRampToValueAtTime(0.42, now + preset.attackSec);
+        noteGain.gain.linearRampToValueAtTime(0.88, now + preset.attackSec);
         noteGain.gain.exponentialRampToValueAtTime(0.0008, now + preset.decaySec);
 
         osc.connect(noteGain);
@@ -394,6 +407,14 @@ export class LullabySynthPlayer {
         // ignore
       }
       this.masterGain = null;
+    }
+    if (this.compressor) {
+      try {
+        this.compressor.disconnect();
+      } catch {
+        // ignore
+      }
+      this.compressor = null;
     }
   }
 

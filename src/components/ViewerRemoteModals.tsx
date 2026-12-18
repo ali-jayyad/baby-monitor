@@ -197,6 +197,9 @@ export const LullabyControlModal: React.FC<LullabyControlModalProps> = ({
             }}
             className="w-full nest-slider min-h-[34px] disabled:opacity-50"
           />
+          <p className="text-[11px] text-[#566885]">
+            Also raise the hardware volume buttons on the camera phone for max loudness.
+          </p>
         </div>
 
         <div className="space-y-2">
