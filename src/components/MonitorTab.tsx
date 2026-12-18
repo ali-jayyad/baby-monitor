@@ -107,7 +107,7 @@ export const MonitorTab: React.FC<MonitorTabProps> = ({
         : 'Connecting signaling…'
       : pairedCount === 1
         ? `${pairingState.sessions[0].peerLabel} · active`
-        : `${pairingState.sessions[0].peerLabel} + ${pairedCount - 1} more`;
+        : `${pairingState.sessions[0].peerLabel} + ${pairedCount - 1} · active`;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">

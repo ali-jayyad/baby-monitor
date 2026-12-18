@@ -1,3 +1,8 @@
+const DEFAULT_STUN_URLS = [
+  'stun:stun.l.google.com:19302',
+  'stun:stun1.l.google.com:19302',
+];
+
 const CHUNK_PAYLOAD_SIZE = 32 * 1024; // 32 KiB safe across iOS Safari & Chrome SCTP
 
 export function buildSignalWebSocketUrl(origin?: string): string {
@@ -96,11 +101,7 @@ export function createPeerConnection(): RTCPeerConnection {
     iceCandidatePoolSize: 2,
     iceServers: [
       {
-        urls: [
-          'stun:stun.l.google.com:19302',
-          'stun:stun1.l.google.com:19302',
-          'stun:stun.cloudflare.com:3478',
-        ],
+        urls: [...DEFAULT_STUN_URLS],
       },
     ],
   });

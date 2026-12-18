@@ -349,6 +349,7 @@ export const DetectionTab: React.FC<DetectionTabProps> = ({ controller }) => {
             </div>
           </div>
         </section>
+
       </div>
 
       <OfflineDownloadCard />

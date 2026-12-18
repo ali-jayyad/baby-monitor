@@ -19,6 +19,8 @@ interface CanvasPreviewProps {
   liveOverlayRef?: React.RefObject<LiveOverlayState | null>;
   captureActionRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
   frameCaptureRef?: React.MutableRefObject<(() => Promise<Blob | null>) | null>;
+  pipActionRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
+  onPipStateChange?: (active: boolean) => void;
   sourceWidth: number;
   sourceHeight: number;
   detections: readonly FilteredDetectionBox[];
@@ -397,6 +399,8 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
   liveOverlayRef,
   captureActionRef,
   frameCaptureRef,
+  pipActionRef,
+  onPipStateChange,
   sourceWidth,
   sourceHeight,
   detections,
@@ -893,6 +897,41 @@ export const CanvasPreview: React.FC<CanvasPreviewProps> = React.memo(({
       void video.play().catch(() => {});
     }
   }, [audioMuted, videoStream]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!pipActionRef) return;
+    pipActionRef.current = async () => {
+      if (typeof document === 'undefined' || !document.pictureInPictureEnabled) {
+        return false;
+      }
+      try {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+          onPipStateChange?.(false);
+          return true;
+        }
+        if (video && videoStream && video.readyState >= 1) {
+          await video.requestPictureInPicture();
+          onPipStateChange?.(true);
+          return true;
+        }
+      } catch {
+        // ignore browser rejection if PiP disallowed or stream not ready
+      }
+      return false;
+    };
+
+    const handleEnter = () => onPipStateChange?.(true);
+    const handleLeave = () => onPipStateChange?.(false);
+    video?.addEventListener('enterpictureinpicture', handleEnter);
+    video?.addEventListener('leavepictureinpicture', handleLeave);
+    return () => {
+      pipActionRef.current = null;
+      video?.removeEventListener('enterpictureinpicture', handleEnter);
+      video?.removeEventListener('leavepictureinpicture', handleLeave);
+    };
+  }, [pipActionRef, onPipStateChange, videoStream]);
 
   const effectiveVideoW = videoDims.w || sourceWidth;
   const effectiveVideoH = videoDims.h || sourceHeight;

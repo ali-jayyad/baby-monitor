@@ -16,8 +16,10 @@ import {
   Maximize2,
   Mic,
   Minimize2,
+  Moon,
   Music,
   Pentagon,
+  PictureInPicture2,
   Play,
   QrCode,
   RefreshCw,
@@ -78,9 +80,34 @@ import {
   updateViewerIce,
   writeViewerAnswer,
 } from '../services/firebaseSignaling';
+import {
+  clearCameraBookmark,
+  clampVoxThreshold,
+  computeVoxGateState,
+  formatCodeSpaced,
+  loadSavedCameraBookmark,
+  loadVoxSettings,
+  saveCameraBookmark,
+  saveVoxSettings,
+  shouldAutoWakeNightstand,
+  type SavedCameraBookmark,
+  type VoxSettings,
+} from '../shared/bedside';
+import {
+  appendSleepSample,
+  clearSleepSession,
+  computeSleepSummary,
+  loadSleepSession,
+  mapActivityToSleepStage,
+  saveSleepSession,
+  type SleepSessionState,
+  type SleepStageKind,
+} from '../shared/sleepTimeline';
 import { CanvasPreview, type LiveOverlayState } from './CanvasPreview';
 import { AlertClipModal } from './AlertClipModal';
 import { LullabyControlModal, RemoteMonitorModal } from './ViewerRemoteModals';
+import { SleepTimelineCard } from './SleepTimelineCard';
+import { NightstandOverlay } from './NightstandOverlay';
 import { withAppBase } from '../shared/basePath';
 
 interface CompanionViewerProps {
@@ -139,6 +166,19 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const [currentRoiPoints, setCurrentRoiPoints] = useState<{ x: number; y: number }[]>([]);
   const [lastPersonSeenAt, setLastPersonSeenAt] = useState<number | null>(null);
   const [relativeTick, setRelativeTick] = useState(() => Date.now());
+  const [savedBookmark, setSavedBookmark] = useState<SavedCameraBookmark | null>(() =>
+    loadSavedCameraBookmark(),
+  );
+  const [sleepSession, setSleepSession] = useState<SleepSessionState>(() => loadSleepSession());
+  const [voxSettings, setVoxSettings] = useState<VoxSettings>(() => loadVoxSettings());
+  const [voxNowTick, setVoxNowTick] = useState(() => Date.now());
+  const voxHangUntilRef = useRef(0);
+  const [nightstandOpen, setNightstandOpen] = useState(false);
+  const [autoWakeEnabled, setAutoWakeEnabled] = useState(true);
+  const [nightstandWoken, setNightstandWoken] = useState(false);
+  const [nightstandWakeReason, setNightstandWakeReason] = useState<string | null>(null);
+  const nightstandWakeTimerRef = useRef<number | null>(null);
+  const [pipActive, setPipActive] = useState(false);
 
   const [currentBitmap, setCurrentBitmap] = useState<ImageBitmap | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
@@ -150,6 +190,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const displayMenuRef = useRef<HTMLDivElement>(null);
   const fsDisplayMenuRef = useRef<HTMLDivElement>(null);
   const captureActionRef = useRef<(() => Promise<boolean>) | null>(null);
+  const pipActionRef = useRef<(() => Promise<boolean>) | null>(null);
+  const lastSleepStageRef = useRef<SleepStageKind | null>(null);
+  const lastSleepSampleAtRef = useRef(0);
   const lastEventLoggedAtRef = useRef(0);
   const hudTimerRef = useRef<number | null>(null);
   const decodingBusyRef = useRef(false);
@@ -388,6 +431,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
       if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
       if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
       if (iceDisconnectTimerRef.current !== null) window.clearTimeout(iceDisconnectTimerRef.current);
+      if (nightstandWakeTimerRef.current !== null) window.clearTimeout(nightstandWakeTimerRef.current);
       for (const tid of finalizeTimers) {
         window.clearTimeout(tid);
       }
@@ -482,33 +526,82 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   }, [status?.cameraRunning, frameMeta, roiPolygons]);
 
   useEffect(() => {
-    if (!token || lastPersonSeenAt === null) return;
+    if (!token) return;
     const id = window.setInterval(() => {
       setRelativeTick(Date.now());
     }, 15_000);
     return () => window.clearInterval(id);
-  }, [token, lastPersonSeenAt]);
+  }, [token]);
+
+  useEffect(() => {
+    if (!token || audioMuted || !voxSettings.enabled) return;
+    const id = window.setInterval(() => {
+      setVoxNowTick(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [token, audioMuted, voxSettings.enabled]);
+
+  const sendBrowserNotification = useCallback((evt: NurseryEvent) => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+    if (!document.hidden && document.hasFocus()) return;
+    try {
+      const note = new Notification(evt.label, {
+        body: `${evt.valueText} · ${formatClockTime(evt.timestamp)}`,
+        tag: `local-nest-${evt.kind}`,
+      });
+      window.setTimeout(() => note.close(), 8000);
+    } catch {
+      // ignore notification errors on restricted browsers
+    }
+  }, []);
+
+  const toggleAlertsWithNotifications = useCallback(() => {
+    setAlertsEnabled((prev) => {
+      const next = !prev;
+      if (
+        next &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'default'
+      ) {
+        void Notification.requestPermission().catch(() => {});
+      }
+      return next;
+    });
+  }, []);
 
   const playAlertChime = useCallback(() => {
     try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate([140, 80, 140]);
+      }
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
       const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(660, now);
-      osc.frequency.setValueAtTime(880, now + 0.14);
-      gain.gain.setValueAtTime(0.06, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.36);
-      window.setTimeout(() => void ctx.close().catch(() => {}), 500);
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(0.22, now);
+      master.connect(ctx.destination);
+
+      const notes = [659.25, 880, 1046.5];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const env = ctx.createGain();
+        const t0 = now + idx * 0.13;
+        osc.type = idx === 2 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, t0);
+        env.gain.setValueAtTime(0.0001, t0);
+        env.gain.exponentialRampToValueAtTime(0.9, t0 + 0.02);
+        env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.34);
+        osc.connect(env);
+        env.connect(master);
+        osc.start(t0);
+        osc.stop(t0 + 0.36);
+      });
+      window.setTimeout(() => void ctx.close().catch(() => {}), 850);
     } catch {
       // ignore audio chime error
     }
@@ -569,7 +662,8 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     commitActivityLog((prev) => [evt, ...prev].slice(0, 8));
     setActiveAlert(evt);
     playAlertChime();
-  }, [token, status?.battery, commitActivityLog, playAlertChime]);
+    sendBrowserNotification(evt);
+  }, [token, status?.battery, commitActivityLog, playAlertChime, sendBrowserNotification]);
 
   // Evaluate nursery sound/motion/person alerts & attach pre/post lookback clips
   useEffect(() => {
@@ -630,6 +724,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     if (alertsEnabled) {
       setActiveAlert(initialEvt);
       playAlertChime();
+      sendBrowserNotification(initialEvt);
     }
   }, [
     token,
@@ -639,7 +734,79 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     roiPolygons,
     commitActivityLog,
     playAlertChime,
+    sendBrowserNotification,
   ]);
+
+  // Record tonight's sleep & baby activity timeline segments cleanly in localStorage
+  useEffect(() => {
+    if (!token || !status?.cameraRunning || linkHealth !== 'connected' || !frameMeta) return;
+    const activeRoiPolygons = roiPolygons.filter((p) => p.length >= 3);
+    const isRoiFilterActive = activeRoiPolygons.length > 0;
+    const curMotion = isRoiFilterActive
+      ? computeRoiMotionLevel(frameMeta.motionHeatmap, activeRoiPolygons, 0)
+      : (frameMeta.motionLevel ?? 0);
+    const curSound = frameMeta.soundLevel ?? status?.soundLevel ?? 0;
+    const curAudioEnabled = status?.settings.audioEnabled !== false;
+    const activity = summarizeNurseryActivity({
+      cameraRunning: true,
+      motionLevel: curMotion,
+      soundLevel: curSound,
+      soundEnabled: curAudioEnabled,
+    });
+    const stage = mapActivityToSleepStage({
+      tone: activity.tone,
+      soundLevel: curSound,
+      motionLevel: curMotion,
+      soundEnabled: curAudioEnabled,
+    });
+    const now = Date.now();
+    if (
+      stage !== lastSleepStageRef.current ||
+      now - lastSleepSampleAtRef.current >= 5000
+    ) {
+      lastSleepStageRef.current = stage;
+      lastSleepSampleAtRef.current = now;
+      setSleepSession((prev) => {
+        const next = appendSleepSample(prev, stage, now, curMotion, curSound);
+        saveSleepSession(next);
+        return next;
+      });
+    }
+  }, [token, status?.cameraRunning, status?.soundLevel, status?.settings.audioEnabled, linkHealth, frameMeta, roiPolygons]);
+
+  // Auto-wake Nightstand screen when cry or nursery movement spikes
+  useEffect(() => {
+    if (!nightstandOpen || !autoWakeEnabled || !status?.cameraRunning || !frameMeta) return;
+    const activeRoiPolygons = roiPolygons.filter((p) => p.length >= 3);
+    const isRoiFilterActive = activeRoiPolygons.length > 0;
+    const curMotion = isRoiFilterActive
+      ? computeRoiMotionLevel(frameMeta.motionHeatmap, activeRoiPolygons, 0)
+      : (frameMeta.motionLevel ?? 0);
+    const curSound = frameMeta.soundLevel ?? status?.soundLevel ?? 0;
+
+    if (
+      shouldAutoWakeNightstand({
+        autoWakeEnabled,
+        soundLevel: curSound,
+        motionLevel: curMotion,
+      })
+    ) {
+      setNightstandWoken(true);
+      setNightstandWakeReason(
+        curSound >= 28
+          ? `Nursery sound spike (${Math.round(curSound)}%)`
+          : `Nursery movement (${Math.round(curMotion)}%)`,
+      );
+      if (nightstandWakeTimerRef.current !== null) {
+        window.clearTimeout(nightstandWakeTimerRef.current);
+      }
+      nightstandWakeTimerRef.current = window.setTimeout(() => {
+        nightstandWakeTimerRef.current = null;
+        setNightstandWoken(false);
+        setNightstandWakeReason(null);
+      }, 20_000);
+    }
+  }, [nightstandOpen, autoWakeEnabled, status?.cameraRunning, status?.soundLevel, frameMeta, roiPolygons]);
 
   const startPairingWithCode = useCallback(
     async (rawCode: string, opts?: { isReconnect?: boolean }) => {
@@ -763,7 +930,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         if (!answerSent) {
           return `${prefix}: Received offer from Firebase, but failed to send answer (stage: "${handshakeStage}").`;
         }
-        return `${prefix}: Firebase Offer & Answer exchanged, but direct WebRTC ICE timed out (ICE: ${pc.iceConnectionState}, connection: ${pc.connectionState}, local ICE: ${localIce.length}, remote ICE: ${latestMonitorIce.length}). Check that both devices are on the same Wi-Fi without VPN, iCloud Private Relay, or client isolation.`;
+        return `${prefix}: Firebase Offer & Answer exchanged, but WebRTC ICE timed out (ICE: ${pc.iceConnectionState}, connection: ${pc.connectionState}, local ICE: ${localIce.length}, remote ICE: ${latestMonitorIce.length}). Keep both devices on the same Wi-Fi without strict VPN/client isolation.`;
       };
 
       const failTimeout = window.setTimeout(() => {
@@ -840,10 +1007,10 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         if (isStale()) return;
         if (!connected) {
           if (pc.iceConnectionState === 'checking') {
-            handshakeStage = 'Firebase signaling complete · checking direct P2P path…';
+            handshakeStage = 'Firebase signaling complete · checking peer path…';
             setPairStatusNote(handshakeStage);
           } else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-            handshakeStage = 'P2P path found · opening media & control channel…';
+            handshakeStage = 'Peer path found · opening media & control channel…';
             setPairStatusNote(handshakeStage);
           } else if (pc.iceConnectionState === 'failed') {
             failIceConnection();
@@ -1033,6 +1200,8 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           setPairStatusNote(null);
           setTransportKind('webrtc');
           setToken(`p2p-${cleaned}`);
+          const saved = saveCameraBookmark(cleaned);
+          if (saved) setSavedBookmark(saved);
           setCodeInput('');
           setStreamError(null);
           setTalkError(null);
@@ -1066,6 +1235,8 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                 const nextCode = normalizePairingCode(parsed.code);
                 if (nextCode.length === 6) {
                   reconnectCodeRef.current = nextCode;
+                  const nextSaved = saveCameraBookmark(nextCode);
+                  if (nextSaved) setSavedBookmark(nextSaved);
                 }
               } else if (parsed.type === 'session:revoked') {
                 revokedByMonitorRef.current = true;
@@ -1938,6 +2109,9 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
     setRemoteSettingsError(null);
     setZoom(1);
     setAudioMuted(true);
+    setNightstandOpen(false);
+    setNightstandWoken(false);
+    setPipActive(false);
     setTalkError(null);
     setTalkNotice(null);
     setDisplayMenuOpen(false);
@@ -2051,8 +2225,49 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             </div>
           </form>
 
+          {savedBookmark && (
+            <div
+              data-testid="remembered-camera-card"
+              className="rounded-2xl bg-[#EAF4FF] border border-[#C6E1FB] p-3.5 flex items-center justify-between gap-2.5"
+            >
+              <button
+                type="button"
+                disabled={pairBusy}
+                onClick={() => {
+                  setCodeInput(savedBookmark.code);
+                  void startPairingWithCode(savedBookmark.code);
+                }}
+                className="flex-1 text-left min-h-[40px] flex items-center gap-2.5 cursor-pointer disabled:opacity-60"
+              >
+                <span className="w-8 h-8 rounded-xl bg-white text-[#1B639E] flex items-center justify-center shrink-0 shadow-xs">
+                  <RefreshCw className={`w-4 h-4 ${pairBusy ? 'animate-spin' : ''}`} />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#14436B]">
+                    Reconnect to last camera
+                  </p>
+                  <p className="text-[11px] font-mono-tabular text-[#1B639E]">
+                    Code {formatCodeSpaced(savedBookmark.code)} · One-tap join
+                  </p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearCameraBookmark();
+                  setSavedBookmark(null);
+                }}
+                aria-label="Forget saved camera code"
+                title="Forget saved camera"
+                className="min-h-[38px] min-w-[38px] rounded-full text-[#566885] hover:bg-white/80 hover:text-[#1D2B44] flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <p className="text-[11px] text-[#7586A3] leading-relaxed pt-1">
-            Video streams directly over WebRTC P2P. Reloading requires pairing again.
+            Video streams directly over WebRTC P2P. Last paired code stays saved on this device for quick reconnect.
           </p>
         </div>
 
@@ -2164,13 +2379,111 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
   const linkLabel =
     linkHealth === 'reconnecting'
       ? !isBrowserOnline
-        ? 'Wi-Fi offline'
+        ? 'Network offline'
         : 'Reconnecting…'
       : linkHealth === 'disconnected'
         ? 'Offline'
         : transportKind === 'webrtc'
-          ? 'Direct Wi-Fi'
+          ? 'Direct WebRTC'
           : 'Connecting…';
+
+  const voxGate = computeVoxGateState({
+    voxEnabled: voxSettings.enabled,
+    audioMuted,
+    canListenAudio,
+    soundLevel,
+    threshold: voxSettings.threshold,
+    hangUntilMs: voxHangUntilRef.current,
+    nowMs: Math.max(voxNowTick, relativeTick, Date.now()),
+  });
+  voxHangUntilRef.current = voxGate.nextHangUntilMs;
+  const effectiveAudioMuted = voxGate.effectiveAudioMuted;
+
+  const sleepSummary = computeSleepSummary(sleepSession, relativeTick);
+  const pipSupported =
+    typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
+
+  const handleTogglePip = async () => {
+    if (!pipActionRef.current) return;
+    await pipActionRef.current();
+  };
+
+  const handleToggleVox = () => {
+    setVoxSettings((prev) => {
+      const next = { ...prev, enabled: !prev.enabled };
+      saveVoxSettings(next);
+      return next;
+    });
+    if (audioMuted && canListenAudio) {
+      setAudioMuted(false);
+    }
+  };
+
+  const handleChangeVoxThreshold = (nextThresh: number) => {
+    setVoxSettings((prev) => {
+      const next = { ...prev, threshold: clampVoxThreshold(nextThresh) };
+      saveVoxSettings(next);
+      return next;
+    });
+  };
+
+  const openNightstand = () => {
+    setDisplayMenuOpen(false);
+    setNightstandWoken(false);
+    setNightstandWakeReason(null);
+    setNightstandOpen(true);
+  };
+
+  const nightstandOverlayElement = (
+    <NightstandOverlay
+      open={nightstandOpen}
+      woken={nightstandWoken}
+      wakeReason={nightstandWakeReason}
+      cameraRunning={Boolean(status?.cameraRunning)}
+      activityLabel={nurseryActivity.label}
+      quietSleepMs={sleepSummary.quietSleepMs}
+      soundLevel={soundLevel}
+      motionLevel={motionLevel}
+      canListenAudio={canListenAudio}
+      audioMuted={audioMuted}
+      voxEnabled={voxSettings.enabled}
+      voxGateOpen={voxGate.gateOpen}
+      voxThreshold={voxSettings.threshold}
+      autoWakeEnabled={autoWakeEnabled}
+      canPushToTalk={canPushToTalk}
+      talking={talking}
+      lullabyPlaying={Boolean(status?.lullaby?.playing)}
+      onToggleAudioMuted={() => setAudioMuted((v) => !v)}
+      onToggleVox={handleToggleVox}
+      onChangeVoxThreshold={handleChangeVoxThreshold}
+      onToggleAutoWake={() => setAutoWakeEnabled((v) => !v)}
+      onToggleTalk={toggleTalk}
+      onOpenLullaby={() => {
+        setLullabyError(null);
+        setLullabyModalOpen(true);
+      }}
+      onPeekLive={() => {
+        setNightstandWakeReason('Manual live preview');
+        setNightstandWoken(true);
+      }}
+      onDimNow={() => {
+        if (nightstandWakeTimerRef.current !== null) {
+          window.clearTimeout(nightstandWakeTimerRef.current);
+          nightstandWakeTimerRef.current = null;
+        }
+        setNightstandWoken(false);
+        setNightstandWakeReason(null);
+      }}
+      onClose={() => {
+        if (nightstandWakeTimerRef.current !== null) {
+          window.clearTimeout(nightstandWakeTimerRef.current);
+          nightstandWakeTimerRef.current = null;
+        }
+        setNightstandOpen(false);
+        setNightstandWoken(false);
+      }}
+    />
+  );
 
   const renderDisplayPopover = (darkSurface: boolean) => (
     <div
@@ -2343,6 +2656,34 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               : activeRoiPolygons.length > 0
                 ? `${activeRoiPolygons.length} active`
                 : 'Off'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={voxSettings.enabled}
+          onClick={handleToggleVox}
+          className={`w-full min-h-[44px] px-3 rounded-2xl flex items-center justify-between text-xs font-medium transition-colors cursor-pointer ${
+            darkSurface ? 'hover:bg-white/10 text-white' : 'hover:bg-[#F6FAFF] text-[#1D2B44]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <Volume2 className={`w-3.5 h-3.5 ${darkSurface ? 'text-[#6AD1AC]' : 'text-[#38AC84]'}`} />
+            <span>VOX squelch</span>
+          </span>
+          <span
+            className={`font-semibold ${
+              voxSettings.enabled
+                ? darkSurface
+                  ? 'text-[#6AD1AC]'
+                  : 'text-[#1D6B51]'
+                : darkSurface
+                  ? 'text-white/40'
+                  : 'text-[#91A1BA]'
+            }`}
+          >
+            {voxSettings.enabled ? `>${voxSettings.threshold}%` : 'Off'}
           </span>
         </button>
 
@@ -2555,13 +2896,15 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           liveOverlayRef={activeWebRtcStream ? viewerOverlayRef : undefined}
           captureActionRef={captureActionRef}
           frameCaptureRef={frameCaptureRef}
+          pipActionRef={pipActionRef}
+          onPipStateChange={setPipActive}
           sourceWidth={frameMeta?.width ?? 0}
           sourceHeight={frameMeta?.height ?? 0}
           detections={displayedDetections}
           motionHeatmap={displayedHeatmap}
           showLabels={showLabels}
           zoom={zoom}
-          audioMuted={audioMuted || !canListenAudio}
+          audioMuted={effectiveAudioMuted}
           renderRevision={renderRevision}
           roiModeEnabled={roiModeEnabled}
           roiPolygons={roiPolygons}
@@ -2724,7 +3067,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
 
             <button
               type="button"
-              onClick={() => setAlertsEnabled((v) => !v)}
+              onClick={toggleAlertsWithNotifications}
               aria-pressed={alertsEnabled}
               aria-label={alertsEnabled ? 'Turn alerts off' : 'Turn alerts on'}
               title={alertsEnabled ? 'Alerts on' : 'Alerts off'}
@@ -2736,6 +3079,17 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             >
               {alertsEnabled ? <Bell className="w-4 h-4 shrink-0" /> : <BellOff className="w-4 h-4 shrink-0" />}
               <span className="hidden sm:inline">{alertsEnabled ? 'Alerts on' : 'Alerts'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={openNightstand}
+              aria-label="Open Nightstand dimmed mode"
+              title="Nightstand bedside mode"
+              className="min-w-[44px] h-10 px-3 rounded-full flex items-center justify-center gap-1.5 text-xs font-semibold text-white/80 hover:text-white hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Moon className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Night</span>
             </button>
 
             <button
@@ -2825,6 +3179,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             </button>
           </div>
         </div>
+        {nightstandOverlayElement}
       </div>
     );
   }
@@ -3025,20 +3380,28 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           </div>
         )}
 
-        <div className="relative w-full">
+        <div
+          className={
+            nightstandOpen && nightstandWoken
+              ? 'fixed inset-0 z-40 bg-[#070B14] flex items-center justify-center'
+              : 'relative w-full'
+          }
+        >
           <CanvasPreview
             videoStream={activeWebRtcStream}
             sourceElement={activeRelayBitmap}
             liveOverlayRef={activeWebRtcStream ? viewerOverlayRef : undefined}
             captureActionRef={captureActionRef}
             frameCaptureRef={frameCaptureRef}
+            pipActionRef={pipActionRef}
+            onPipStateChange={setPipActive}
             sourceWidth={frameMeta?.width ?? 0}
             sourceHeight={frameMeta?.height ?? 0}
             detections={displayedDetections}
             motionHeatmap={displayedHeatmap}
             showLabels={showLabels}
             zoom={zoom}
-            audioMuted={audioMuted || !canListenAudio}
+            audioMuted={effectiveAudioMuted}
             renderRevision={renderRevision}
             roiModeEnabled={roiModeEnabled}
             roiPolygons={roiPolygons}
@@ -3046,6 +3409,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             onAddRoiPoint={handleAddRoiPoint}
             onResetRoi={handleResetRoi}
             onUndoRoiPoint={handleUndoRoiPoint}
+            fullViewport={nightstandOpen && nightstandWoken}
             emptyTitle={status?.cameraRunning ? 'Waiting for first frame…' : 'Camera in standby'}
             emptySubtitle={
               status?.cameraRunning
@@ -3055,7 +3419,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
             data-testid="companion-canvas"
           />
 
-          {/* Overlaid on feed display: Zoom button & Full screen button */}
+          {/* Overlaid on feed display: Zoom, PiP & Full screen buttons */}
           <div className="absolute bottom-3 right-3 z-20 flex items-center gap-2">
             <button
               type="button"
@@ -3067,6 +3431,27 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               <Scan className="w-3.5 h-3.5 text-[#7AC4FF]" />
               <span>{zoom}x</span>
             </button>
+
+            {pipSupported && (
+              <button
+                type="button"
+                disabled={!activeWebRtcStream}
+                onClick={() => void handleTogglePip()}
+                aria-pressed={pipActive}
+                aria-label={pipActive ? 'Exit floating Picture-in-Picture' : 'Open floating Picture-in-Picture'}
+                title={!activeWebRtcStream ? 'Picture-in-Picture requires live WebRTC stream' : pipActive ? 'Close floating window' : 'Float video (Picture-in-Picture)'}
+                className={`min-h-[36px] min-w-[36px] px-3 py-1.5 rounded-full backdrop-blur-md border text-xs font-bold flex items-center gap-1.5 transition-all shadow-md ${
+                  !activeWebRtcStream
+                    ? 'bg-[#151E33]/40 border-white/10 text-white/35 cursor-not-allowed'
+                    : pipActive
+                      ? 'bg-[#49A0E8] border-[#7AC4FF] text-white cursor-pointer'
+                      : 'bg-[#151E33]/75 hover:bg-[#151E33]/90 border-white/20 text-white cursor-pointer active:scale-95'
+                }`}
+              >
+                <PictureInPicture2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{pipActive ? 'Floating' : 'PiP'}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -3128,7 +3513,7 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
 
           <button
             type="button"
-            onClick={() => setAlertsEnabled((v) => !v)}
+            onClick={toggleAlertsWithNotifications}
             aria-pressed={alertsEnabled}
             className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
               alertsEnabled
@@ -3142,6 +3527,20 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
               <BellOff className="w-4 h-4 text-[#7586A3]" />
             )}
             <span>{alertsEnabled ? 'Alerts on' : 'Alerts off'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openNightstand}
+            data-testid="viewer-nightstand-btn"
+            className={`min-h-[46px] px-4 py-2.5 rounded-full border text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
+              nightstandOpen
+                ? 'bg-[#151E33] border-[#2E3C5C] text-white'
+                : 'bg-white border-[#D5E6F8] text-[#1D2B44] hover:bg-[#F6FAFF]'
+            }`}
+          >
+            <Moon className="w-4 h-4 text-[#49A0E8]" />
+            <span>Nightstand</span>
           </button>
 
           <button
@@ -3373,7 +3772,11 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
                           : 'No microphone'
                   : audioMuted
                     ? 'Muted · tap to listen'
-                    : 'Live · tap to mute'}
+                    : voxSettings.enabled
+                      ? voxGate.gateOpen
+                        ? `VOX open (>${voxSettings.threshold}%)`
+                        : `VOX quiet (>${voxSettings.threshold}%)`
+                      : 'Live · tap to mute'}
               </p>
             </div>
           </button>
@@ -3534,6 +3937,13 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
           <span>{frameMeta?.accelerator ?? status?.accelerator ?? 'Off'}</span>
         </div>
 
+        {/* Sleep Timeline & Baby Activity Insights */}
+        <SleepTimelineCard
+          session={sleepSession}
+          nowMs={relativeTick}
+          onClear={() => setSleepSession(clearSleepSession())}
+        />
+
         {/* Collapsible Recent Activity Section */}
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1">
@@ -3641,6 +4051,8 @@ export const CompanionViewer: React.FC<CompanionViewerProps> = ({ onBackToMonito
         event={selectedClipEvent}
         onClose={() => setSelectedClipEvent(null)}
       />
+
+      {nightstandOverlayElement}
     </div>
   );
 };
